@@ -4,24 +4,26 @@ const html = fs.readFileSync(process.argv[2] || __dirname + "/index.html", "utf8
 const API = "https://apireq.enhancor.ai/api", ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
 const {SERVICES,PUBLISHERS,ALL_GROUPS} = eval(
   html.slice(html.indexOf("const AREAS"),html.indexOf("const GROUPS")) + "\n({SERVICES,PUBLISHERS,ALL_GROUPS})");
-assert.deepStrictEqual(PUBLISHERS.pubGoogle.models, [["omni11","Gemini Omni Flash 1.1"]]);
+assert.deepStrictEqual(PUBLISHERS.pubGoogle.models, [["omni12","Gemini Omni Flash 1.2"],["omni11","Gemini Omni Flash 1.1"]]);
 assert(!/veo/i.test(PUBLISHERS.pubGoogle.sub));
 const label = ALL_GROUPS.flatMap(g=>g.items).find(([id])=>id==="pubGoogle")[1];
 assert(!/veo/i.test(label));
 assert.strictEqual(SERVICES.omni11.model,"gemini-omni-1.1-flash");
+assert.strictEqual(SERVICES.omni12.model,"gemini-omni-1.2-flash");
+assert.deepStrictEqual(SERVICES.omni12.fields.find(f=>f[0]==="duration")[3].opts.slice(-1),["15"]);
 assert.deepStrictEqual(PUBLISHERS.pubKling.models.map(([id])=>id),["k30","k30omni","ko1","k26","k25t"]);
 
 const source = html.slice(html.indexOf("function renderPublisher(pid){"),html.indexOf("function render(id){"));
 const render = new Function("PUBLISHERS","localStorage","document","pane","esc","renderService",
   "let FORM_HOST;\n" + source + "\nreturn renderPublisher;");
-for (const saved of [null,"veo31","veo31fast","veo31lite","omni11"]){
+for (const saved of [null,"veo31","veo31fast","veo31lite","omni12"]){
   const store = {"pubModel:pubGoogle":saved, "prompts:veo31":"saved Veo prompt"};
   const storage = {getItem:k=>store[k],setItem:(k,v)=>{store[k]=v;}};
   const document = {createElement:()=>({append(){},appendChild(){}})};
   const shown=[];
   render(PUBLISHERS,storage,document,{appendChild(){}},s=>s,id=>shown.push(id))("pubGoogle");
-  assert.deepStrictEqual(shown,["omni11"],`saved selection ${saved} should open Omni`);
-  assert.strictEqual(store["pubModel:pubGoogle"],"omni11");
+  assert.deepStrictEqual(shown,["omni12"],`saved selection ${saved} should open Omni`);
+  assert.strictEqual(store["pubModel:pubGoogle"],"omni12");
   assert.strictEqual(store["prompts:veo31"],"saved Veo prompt","saved prompts must be preserved");
 }
 new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
@@ -49,7 +51,7 @@ for (const seconds of duration[3].opts.slice(1)) {
   assert.strictEqual(b.generation_config.video_config.task, "image_to_video");
 }
 for (const value of [undefined, ""]) assert(!("duration" in shape({duration:value}).response_format));
-for (const value of [0, 2, 11, 3.5, "bad"]) assert.throws(() => shape({duration:value}), /duration/i);
+for (const value of [0, 2, 16, 3.5, "bad"]) assert.throws(() => shape({duration:value}), /duration/i);
 const img = {type:"image",data:"IMAGE",mime_type:"image/png"};
 const clip = {type:"video",data:"VIDEO",mime_type:"video/mp4"};
 const reference = shape({image:[img],video:clip,prompt:"Follow the reference",task:"reference_to_video",duration:"6"});

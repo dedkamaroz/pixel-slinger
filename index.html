@@ -1558,7 +1558,7 @@ const fiboCanvas = s => {
   return res[s.orientation] || res.Portrait;
 };
 
-/* ---------- Google: Veo 3.1 + Gemini Omni Flash 1.1 ----------
+/* ---------- Google: Veo 3.1 + Gemini Omni Flash 1.1 / 1.2 ----------
    Two API shapes on one host. Veo is async: POST :predictLongRunning, poll the operation,
    download a key-gated uri. Omni is the synchronous Interactions API: one POST returns a
    Files-API uri we poll to ACTIVE, then download (also key-gated). Both downloads go through
@@ -1645,8 +1645,9 @@ function omniShape(b){
   if (b.resolution)   rf.resolution   = b.resolution;
   if (b.duration != null && b.duration !== "") {
     const seconds = Number(b.duration);
-    if (!Number.isInteger(seconds) || seconds < 3 || seconds > 10)
-      throw new Error("Omni duration must be a whole number from 3 to 10 seconds");
+    // 1.2 allows 15s, 1.1 only 10s; the per-model select limits the choice, the API enforces the rest.
+    if (!Number.isInteger(seconds) || seconds < 3 || seconds > 15)
+      throw new Error("Omni duration must be a whole number from 3 to 15 seconds");
     rf.duration = `${seconds}s`;
   }
   const vc = {};
@@ -1691,7 +1692,8 @@ const veo = (model, title, lite=false) => ({
   prep: veoPrep, shape: veoShape, fields: veoFields(lite),
 });
 
-const OMNI_FIELDS = [
+// 1.2 raises the max clip length to 15s (interpolation and extension stay at 10s per turn).
+const omniFields = (maxSec) => [
   ["prompt","textarea","Prompt",{def:"",rows:4,
     hint:"required for text-to-video. Describe the clip; put negatives in the text (no separate field)"}],
   ["image","files","Images",{hint:"optional - first + last frame (2) for image_to_video, or refs for reference_to_video"}],
@@ -1699,8 +1701,8 @@ const OMNI_FIELDS = [
     hint:"optional - drop a reference clip up to 3 seconds; max 25 MB for inline input"}],
   ["task","select","Task",{opts:["text_to_video","image_to_video","reference_to_video","edit","extend"],def:"image_to_video",
     rerender:true, hint:"edit / extend act on a previous interaction id; switch to text_to_video for a prompt-only clip"}],
-  ["duration","select","Video length (s)",{opts:["","3","4","5","6","7","8","9","10"],def:"8",
-    hint:"optional - blank lets the model choose the duration"}],
+  ["duration","select","Video length (s)",{opts:["",...Array.from({length:maxSec-2},(_,i)=>String(i+3))],def:"8",
+    hint:"optional - blank lets the model choose the duration"+(maxSec>10?"; first/last frame and extend cap at 10s":"")}],
   ["aspect_ratio","select","Aspect ratio",{opts:["16:9","9:16"],def:"9:16"}],
   ["resolution","select","Resolution",{opts:["360p","720p","1080p","4k"],def:"720p",hint:"1080p and 4k are upscaled"}],
 ];
@@ -1712,7 +1714,12 @@ const geminiModels = {
   omni11: {
     title: "Gemini Omni Flash 1.1 - fast text / image to video, edit and extend",
     omni: "/interactions", model: "gemini-omni-1.1-flash", abbr: "omni11",
-    prep: omniPrep, shape: omniShape, fields: OMNI_FIELDS,
+    prep: omniPrep, shape: omniShape, fields: omniFields(10),
+  },
+  omni12: {
+    title: "Gemini Omni Flash 1.2 - text / image to video with native audio, up to 15s, edit and extend",
+    omni: "/interactions", model: "gemini-omni-1.2-flash", abbr: "omni12",
+    prep: omniPrep, shape: omniShape, fields: omniFields(15),
   },
 };
 
@@ -2546,8 +2553,8 @@ const PUBLISHERS = {
             ["nb2lite","Nano Banana 2 Lite"], ["nbpro","Nano Banana Pro"], ["nb","Nano Banana (legacy access)"]] },
   pubGoogle: {
     brand:"google", name:"GOOGLE", tail:"GEMINI",
-    sub:"Omni Flash 1.1 &middot; generativelanguage.googleapis.com",
-    models:[["omni11","Gemini Omni Flash 1.1"]] },
+    sub:"Omni Flash 1.2 / 1.1 &middot; generativelanguage.googleapis.com",
+    models:[["omni12","Gemini Omni Flash 1.2"], ["omni11","Gemini Omni Flash 1.1"]] },
 };
 
 /* ---------- guarded-switch nav ---------- */
