@@ -30,6 +30,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -491,6 +492,8 @@ VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 MAX_POSTGEN = 3          # script slots per saved file, video or image
 VID_PREFIX, IMG_PREFIX = "POSTVIDGEN", "POSTIMGGEN"
+FACE_SCRIPT = "compare_faces"
+FACE_TIMEOUT = 600       # seconds; a stalled comparison fails the check instead of hanging
 
 
 def reference_video(name):
@@ -540,6 +543,71 @@ def postgen_scripts(prefix):
         out.append({"key": k.strip(), "n": int(m.group(1)),
                     "label": PureWindowsPath(argv[0]).stem, "cmd": v.strip()})
     return sorted(out, key=lambda s: s["n"])
+
+
+def face_verdict(output):
+    verdicts = re.findall(
+        r"^Estimated Toolpie-style score: \d+(?:\.\d+)?/100 - "
+        r"(likely same person|unlikely same person)(?: \(extrapolated\))?\s*$",
+        output, re.MULTILINE)
+    return verdicts[0] == "likely same person" if len(verdicts) == 1 else None
+
+
+def compare_faces(cmd, source, output):
+    exe = Path(_argv(cmd)[0]).resolve()
+    log("sys", f"{FACE_SCRIPT} <- {source} | {output}", {"postgen": True})
+    # Expand quoted paths once in cmd.exe, not as literal shell syntax. Delayed
+    # expansion is off so paths containing ! (or % or &) survive intact.
+    argv = [str(exe), str(source), str(output)]
+    opts = {}
+    if os.name == "nt":
+        shell = os.environ.get("ComSpec", r"C:\Windows\System32\cmd.exe")
+        argv = f'"{shell}" /d /v:off /s /c ""%FACE_BATCH%" "%FACE_SOURCE%" "%FACE_OUTPUT%""'
+        opts = {"executable": shell, "env": dict(os.environ, FACE_BATCH=str(exe),
+                FACE_SOURCE=str(source), FACE_OUTPUT=str(output))}
+    p = subprocess.run(argv, cwd=str(exe.parent), stdin=subprocess.DEVNULL,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                       encoding="utf-8", errors="replace", timeout=FACE_TIMEOUT, **opts)
+    for line in p.stdout.splitlines():
+        if line:
+            log("out", f"[{FACE_SCRIPT}] {line}", {"bodyOnly": True, "postgen": True})
+    if p.returncode:
+        log("err", f"{FACE_SCRIPT} exited {p.returncode}", {"postgen": True})
+        return None
+    return face_verdict(p.stdout)
+
+
+def download_media(url):
+    inline = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)", url)
+    if inline:
+        return base64.b64decode(inline[2], validate=True), inline[1]
+    if not url.startswith(("http://", "https://")):
+        raise ValueError("expected an image URL")
+    url = local_files_url(url)
+    req = urllib.request.Request(url, headers=download_headers(url))
+    with urllib.request.urlopen(req, timeout=180) as r:
+        return r.read(), r.headers.get_content_type()
+
+
+def save_media(dest, blob):
+    # Reserve the name atomically so concurrent saves cannot overwrite each other.
+    candidate = dest
+    n = 2
+    while True:
+        try:
+            f = candidate.open("xb")
+            break
+        except FileExistsError:
+            candidate = dest.with_name(f"{dest.stem}_{n}{dest.suffix}")
+            n += 1
+    try:
+        with f:
+            f.write(blob)
+    except OSError:
+        candidate.unlink(missing_ok=True)
+        raise
+    log("sys", f"saved -> {candidate}")
+    return candidate
 
 
 def run_script(cmd, path):
@@ -612,6 +680,8 @@ def postprocess(path, keys, chain=False):
             log("warn", f"post-gen script {key} is not defined in .env - skipping",
                 {"postgen": True})
             continue
+        if spec["label"].lower() == FACE_SCRIPT:
+            continue  # only the image generation gate has a source image and a retry loop
         before = set(path.parent.iterdir())
         ok = run_script(spec["cmd"], path)
         if not chain:
@@ -626,6 +696,175 @@ def postprocess(path, keys, chain=False):
 # --- the page -----------------------------------------------------------------
 
 ENHANCOR_FLAG = "const ENHANCOR_ON = "
+
+
+# --- user config: saved prompts, default prompts, post-gen profiles ---------------
+# One JSON file next to server.py, gitignored and created on the first save. Every write
+# is a single keyed operation applied under a lock, so two open tabs cannot overwrite each
+# other's prompts with a stale whole-file copy. A file that will not parse is never
+# overwritten: every read and write refuses until it is fixed or moved aside.
+USER_CONFIG = ROOT / "user_config.json"
+CONFIG_BACKUPS = ROOT / "config_backups"
+_cfg_lock = threading.Lock()
+CFG_SECTIONS = ("prompts", "defaultPrompts", "postgenProfiles")
+
+
+def read_user_config(path=None):
+    path = path or USER_CONFIG
+    if not path.exists():
+        cfg = {}
+    else:
+        cfg = json.loads(path.read_text(encoding="utf-8"))  # raises on a corrupt file
+        if not isinstance(cfg, dict):
+            raise ValueError(f"{path.name} is not a JSON object")
+    cfg.setdefault("version", 1)
+    for s in CFG_SECTIONS:
+        if not isinstance(cfg.setdefault(s, {}), dict):
+            raise ValueError(f"{path.name}: '{s}' is not an object")
+    for svc, lst in cfg["prompts"].items():
+        if not isinstance(lst, list) or not all(_valid_prompt(x) for x in lst):
+            raise ValueError(f"{path.name}: prompts for '{svc}' are malformed")
+    for svc, pid in cfg["defaultPrompts"].items():
+        if not _valid_id(pid):
+            raise ValueError(f"{path.name}: default prompt for '{svc}' is not an id")
+    for svc, prof in cfg["postgenProfiles"].items():
+        if not _valid_profile(prof):
+            raise ValueError(f"{path.name}: post-gen profile for '{svc}' is malformed")
+    return cfg
+
+
+def write_user_config(cfg, path=None):
+    """Write via a temp file and an atomic replace, keeping the previous file as .bak."""
+    path = path or USER_CONFIG
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(json.dumps(cfg, indent=2, ensure_ascii=False))
+        f.flush()
+        os.fsync(f.fileno())
+    if path.exists():
+        shutil.copy2(path, path.with_name(path.name + ".bak"))
+    os.replace(tmp, path)
+
+
+def _valid_id(i):
+    # A JS-safe integer: the page compares ids as Numbers, so larger ones would collide there.
+    return isinstance(i, int) and not isinstance(i, bool) and abs(i) <= 2**53 - 1
+
+
+def _valid_prompt(p):
+    return (isinstance(p, dict) and _valid_id(p.get("id"))
+            and isinstance(p.get("title"), str) and isinstance(p.get("body"), str))
+
+
+def _valid_profile(prof):
+    return (isinstance(prof, dict) and isinstance(prof.get("chain"), bool)
+            and isinstance(prof.get("scripts"), list) and len(prof["scripts"]) <= MAX_POSTGEN
+            and all(isinstance(k, str) for k in prof["scripts"]))
+
+
+def apply_config_op(cfg, data):
+    """Apply one page operation to cfg in place. Raises ValueError on a malformed op."""
+    op, svc = data.get("op"), data.get("svc")
+    if not isinstance(svc, str) or not svc:
+        raise ValueError("svc must be a model id")
+    if op in ("prompt-add", "prompt-put"):        # create a new record / replace an existing one
+        p = data.get("prompt")
+        if not _valid_prompt(p):
+            raise ValueError("prompt needs an integer id, a title and a body")
+        lst = [x for x in cfg["prompts"].get(svc, []) if x.get("id") != p["id"]]
+        exists = len(lst) != len(cfg["prompts"].get(svc, []))
+        if op == "prompt-add" and exists:
+            raise ValueError("another prompt was just saved with the same id - reload and save again")
+        if op == "prompt-put" and not exists:
+            raise ValueError("that prompt no longer exists (deleted in another tab?) - reload the page")
+        cfg["prompts"][svc] = [p] + lst
+    elif op == "prompt-del":
+        pid = data.get("id")
+        cfg["prompts"][svc] = [x for x in cfg["prompts"].get(svc, []) if x.get("id") != pid]
+        if cfg["defaultPrompts"].get(svc) == pid:
+            del cfg["defaultPrompts"][svc]
+    elif op == "default":
+        pid = data.get("id")
+        if pid is None:
+            cfg["defaultPrompts"].pop(svc, None)
+        elif _valid_id(pid) and any(x.get("id") == pid for x in cfg["prompts"].get(svc, [])):
+            cfg["defaultPrompts"][svc] = pid
+        else:
+            raise ValueError("default must name a saved prompt of this model")
+    elif op == "profile":
+        prof = data.get("profile")
+        if prof is None:
+            cfg["postgenProfiles"].pop(svc, None)
+        elif _valid_profile(prof):
+            cfg["postgenProfiles"][svc] = {"scripts": prof["scripts"], "chain": prof["chain"]}
+        else:
+            raise ValueError(f"profile needs up to {MAX_POSTGEN} script keys and a chain flag")
+    else:
+        raise ValueError(f"unknown config op {op!r}")
+
+
+def merge_browser_prompts(cfg, items):
+    """Fold one browser's localStorage prompt lists into cfg. Lossless by construction:
+    an id not yet stored is added, an identical record is skipped, and a different record
+    under an id already taken is kept as a separate copy with a fresh id - nothing in cfg
+    or in the browser data is ever dropped. Returns (incoming records, unparsed svc ids)."""
+    incoming, unparsed = [], []
+    for svc, raw in items.items():
+        try:
+            lst = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            lst = None
+        if not isinstance(lst, list):
+            unparsed.append(svc)
+            continue
+        stored = cfg["prompts"].setdefault(svc, [])
+        # A clash's copy needs an id clear of the stored ones and of this list's own.
+        ids = [x.get("id") for x in stored + lst if isinstance(x, dict)]
+        next_id = max([i for i in ids if isinstance(i, int)] + [0]) + 1
+        for p in lst:
+            if not _valid_prompt(p):
+                unparsed.append(svc)
+                continue
+            incoming.append((svc, p))
+            same = next((x for x in stored if x.get("id") == p["id"]), None)
+            if same == p:
+                continue
+            if same is not None:
+                p = dict(p, title=p["title"] + " (browser copy)")
+                if any(dict(x, id=None) == dict(p, id=None) for x in stored):
+                    continue                      # this copy was made on an earlier run
+                p["id"] = next_id
+                next_id += 1
+            stored.append(p)
+    return incoming, sorted(set(unparsed))
+
+
+def migrate_browser_prompts(origin, items, path=None, backups=None):
+    """Back up the browser's raw prompt data, merge it into the config, then re-read the
+    file and confirm every incoming prompt is there. Raises if any step fails - the page
+    keeps its browser copy and retries on its next load."""
+    path, backups = path or USER_CONFIG, backups or CONFIG_BACKUPS
+    stamp = datetime.now(AEST).strftime("%Y%m%d-%H%M%S")
+    tag = re.sub(r"[^A-Za-z0-9.-]+", "_", str(origin))[:60] or "unknown"
+    backups.mkdir(exist_ok=True)
+    uid = uuid.uuid4().hex[:8]
+    backup = backups / f"browser-prompts-{tag}-{stamp}-{uid}.json"
+    with open(backup, "x", encoding="utf-8") as f:
+        json.dump({"origin": origin, "items": items}, f, indent=2, ensure_ascii=False)
+    with _cfg_lock:
+        cfg = read_user_config(path)
+        if path.exists():
+            with open(backups / f"user_config-before-migration-{stamp}-{uid}.json", "xb") as f:
+                f.write(path.read_bytes())
+        incoming, unparsed = merge_browser_prompts(cfg, items)
+        write_user_config(cfg, path)
+        stored = read_user_config(path)["prompts"]
+    strip = lambda p: {k: v for k, v in p.items() if k not in ("id", "title")}
+    missing = [p["title"] for svc, p in incoming
+               if not any(strip(x) == strip(p) for x in stored.get(svc, []))]
+    if missing:
+        raise ValueError(f"verification failed, not found after write: {missing[:5]}")
+    return {"prompts": len(incoming), "unparsed": unparsed, "backup": str(backup)}
 
 
 def page_html():
@@ -725,6 +964,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "reload the page for a current session token"})
             names = [p.name for p in VIDEO_REFERENCES.iterdir() if reference_video(p.name)] if VIDEO_REFERENCES.is_dir() else []
             return self._json(200, sorted(names, key=lambda n: (int(n.split(".")[0]), n)))
+
+        if path == "/api/user-config":
+            if not self._authed():
+                return self._json(403, {"error": "reload the page for a current session token"})
+            try:
+                with _cfg_lock:
+                    cfg = read_user_config()
+                return self._json(200, cfg)
+            except (OSError, ValueError) as e:
+                log("err", f"{USER_CONFIG.name} unreadable - fix or move it aside: {e}")
+                return self._json(500, {"error": f"{USER_CONFIG.name} unreadable: {e}"})
 
         if path == "/events":
             return self._sse()
@@ -835,6 +1085,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(404, {"error": "reference video no longer exists"})
             except OSError as e:
                 return self._json(500, {"error": str(e)})
+        if path in ("/api/user-config", "/api/migrate-prompts"):
+            if not self._authed():
+                return self._json(403, {"error": "reload the page for a current session token"})
+            if not isinstance(data, dict):
+                return self._json(400, {"error": "expected a JSON object"})
+            try:
+                if path == "/api/migrate-prompts":
+                    items = data.get("items")
+                    if not isinstance(items, dict):
+                        raise ValueError("expected items keyed by model id")
+                    res = migrate_browser_prompts(data.get("origin"), items)
+                    log("sys", f"migrated {res['prompts']} browser prompts into "
+                               f"{USER_CONFIG.name} (backup: {res['backup']})")
+                    return self._json(200, dict(res, ok=True))
+                with _cfg_lock:
+                    cfg = read_user_config()
+                    apply_config_op(cfg, data)
+                    write_user_config(cfg)
+                return self._json(200, {"ok": True})
+            except (OSError, ValueError, TypeError, AttributeError) as e:
+                log("err", f"user config {data.get('op') or 'migration'} failed: {e}")
+                return self._json(500 if isinstance(e, OSError) else 400, {"error": str(e)})
         if path == "/api/call":
             return self._call(data)
         if path == "/api/save":
@@ -963,6 +1235,10 @@ class Handler(BaseHTTPRequestHandler):
         if not self._authed():
             return self._json(403, {"error": "stale session token - reload the page "
                                              "(the server mints a new token each restart)"})
+        if "faceGate" in data:
+            if not self._local_request():
+                return self._json(403, {"error": "face comparison requires the local page"})
+            return self._save_face_checked(data)
         url = data.get("url", "")
         if not url.startswith("http"):
             return self._json(400, {"error": "bad url"})
@@ -973,23 +1249,14 @@ class Handler(BaseHTTPRequestHandler):
         # at all, and the .bin that falls out of that matches neither the video nor the
         # image script list, so the post-gen chain would quietly run nothing.
         try:
-            req = urllib.request.Request(url, headers=download_headers(url))
-            with urllib.request.urlopen(req, timeout=180) as r:
-                blob, ctype = r.read(), r.headers.get_content_type()
+            blob, ctype = download_media(url)
         except Exception as e:
             log("err", f"save failed: {e}")
             return self._json(502, {"error": str(e)})
         stem, ext = os.path.splitext(self._out_name(dest_dir, url, data.get("abbr"), data.get("input")))
         if ext == ".bin":
             ext = mimetypes.guess_extension(ctype) or ".bin"
-        dest = dest_dir / (stem + ext)
-        # Never silently overwrite a previous render of the same input.
-        n = 2
-        while dest.exists():
-            dest = dest.with_name(f"{stem}_{n}{ext}")
-            n += 1
-        dest.write_bytes(blob)
-        log("sys", f"saved -> {dest}")
+        dest = save_media(dest_dir / (stem + ext), blob)
         # Which scripts run is the local page's call, the same as the save folder is.
         keys = data.get("scripts") or []
         if not self._local_request():
@@ -999,6 +1266,68 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=postprocess, args=(dest, keys, bool(data.get("chain"))),
                              daemon=True).start()
         return self._json(200, {"path": str(dest)})
+
+    def _save_face_checked(self, data):
+        keys = data.get("scripts")
+        if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
+            return self._json(400, {"error": "expected selected image script keys"})
+        keys = keys[:MAX_POSTGEN]
+        key = data["faceGate"]
+        spec = next((s for s in postgen_scripts(IMG_PREFIX)
+                     if s["key"] == key and s["label"].lower() == FACE_SCRIPT), None)
+        urls, source = data.get("urls"), data.get("sourceImage")
+        if (not spec or key not in keys or not isinstance(source, str)
+                or not isinstance(urls, list) or not urls or not all(isinstance(u, str) for u in urls)):
+            return self._json(400, {"error": "face check requires a configured compare_faces script, "
+                                             "a source image and generated images"})
+        paths = []
+        try:
+            OUTPUTS.mkdir(exist_ok=True)
+            dest_dir = self._dest_dir(data.get("dir"))
+            with tempfile.TemporaryDirectory(prefix=".face-check-", dir=dest_dir) as tmp:
+                work = Path(tmp)
+
+                def stage(url, name):
+                    blob, ctype = download_media(url)
+                    ext = (mimetypes.guess_extension(ctype) or "").lower()
+                    if ext not in IMAGE_EXTS:
+                        ext = Path(urllib.parse.urlsplit(url).path).suffix.lower()
+                    if ext not in IMAGE_EXTS or ctype.startswith(("video/", "text/")):
+                        raise ValueError("compare_faces requires image inputs and outputs")
+                    path = work / (name + ext)
+                    path.write_bytes(blob)
+                    return path
+
+                src = stage(source, "source")
+                outputs = []
+                for i, url in enumerate(urls):
+                    out = stage(url, f"output-{i}")
+                    verdict = compare_faces(spec["cmd"], src, out)
+                    if verdict is False:
+                        break
+                    if verdict is None:
+                        raise ValueError("compare_faces did not return a verdict")
+                    outputs.append(out)
+                else:
+                    for out in outputs:
+                        name = self._out_name(dest_dir, out.name, data.get("abbr") or "out",
+                                              data.get("input"))
+                        paths.append(save_media(dest_dir / name, out.read_bytes()))
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            for path in paths:
+                path.unlink(missing_ok=True)
+            log("err", f"face check failed: {e}", {"postgen": True})
+            return self._json(502, {"error": str(e)})
+        if not paths:
+            log("warn", "compare_faces: unlikely same person - discarded this generation",
+                {"postgen": True})
+            return self._json(200, {"rejected": True})
+        rest = [k for k in keys if k != key]
+        if rest:
+            for path in paths:
+                threading.Thread(target=postprocess, args=(path, rest, bool(data.get("chain"))),
+                                 daemon=True).start()
+        return self._json(200, {"paths": [str(p) for p in paths]})
 
 
 class Server(ThreadingHTTPServer):

@@ -3,6 +3,7 @@
 import os
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 import server
 
@@ -143,7 +144,92 @@ def main():
     check_argv()
     check_run_script_streams()
     check_chain()
+    check_face_gate()
+    check_face_batch_arguments()
     print("ok")
+
+
+def check_face_gate():
+    class Handler(server.Handler):
+        def __init__(self, directory):
+            self.directory = directory
+            self.headers = {"Host": "localhost:8787", "X-Local-Token": server.LOCAL_TOKEN}
+            self.path = "/api/save"
+
+        def _json(self, status, body):
+            return status, body
+
+    with tempfile.TemporaryDirectory() as td:
+        directory = Path(td)
+        h = Handler(directory)
+        urls = ["https://cdn.example/one.png", "https://cdn.example/two.png"]
+        source = "https://cdn.example/ref.png"
+        data = {"urls": urls, "sourceImage": source, "dir": td,
+                "abbr": "edit", "input": "portrait", "faceGate": "POSTIMGGEN_2",
+                "scripts": ["POSTIMGGEN_1", "POSTIMGGEN_2"], "chain": True}
+        existing = directory / "portrait_edit.png"
+        existing.write_bytes(b"previous")
+        with patch.dict(h.headers, {"Host": "public.example"}):
+            assert h._save(data)[0] == 403
+        with patch.dict(h.headers, {"X-Local-Token": "wrong"}):
+            assert h._save(data)[0] == 403
+        for decisions, response in [([True, False], {"rejected": True}),
+                                    ([True, None], {"error": "compare_faces did not return a verdict"}),
+                                    ([True, True], None)]:
+            def compare(cmd, src, out):
+                assert cmd == "compare_faces.bat"
+                assert src.read_bytes() == source.encode()
+                assert out.read_bytes() in [u.encode() for u in urls]
+                assert list(directory.glob("*.png")) == [existing]
+                return decisions.pop(0)
+
+            with patch.object(server, "load_env", return_value={
+                    "POSTIMGGEN_1": "other.bat", "POSTIMGGEN_2": "compare_faces.bat"}), \
+                 patch.object(server, "OUTPUTS", directory), \
+                 patch.object(server, "download_media", side_effect=lambda url: (url.encode(), "image/png")), \
+                 patch.object(server, "compare_faces", side_effect=compare) as gate, \
+                 patch.object(server.threading, "Thread") as worker:
+                status, body = h._save(data)
+                assert gate.call_count == 2
+                assert existing.read_bytes() == b"previous"
+                if response:
+                    assert body == response, (status, body)
+                    assert list(directory.iterdir()) == [existing]
+                    worker.assert_not_called()
+                else:
+                    assert status == 200
+                    paths = [Path(p) for p in body["paths"]]
+                    assert [p.read_bytes() for p in paths] == [u.encode() for u in urls]
+                    assert all(args.kwargs["args"][1:] == (["POSTIMGGEN_1"], True)
+                               for args in worker.call_args_list)
+                    assert worker.call_count == 2
+
+    assert server.face_verdict("warning\nEstimated Toolpie-style score: 79.6/100 - unlikely same person\n") is False
+    assert server.face_verdict("Estimated Toolpie-style score: 81.9/100 - likely same person (extrapolated)") is True
+    assert server.face_verdict("warning: likely same person") is None
+    assert server.download_media("data:image/png;base64,cG5n") == (b"png", "image/png")
+
+
+def check_face_batch_arguments():
+    if os.name != "nt":
+        return
+    with tempfile.TemporaryDirectory(prefix="face %PATH% ! & ") as td:
+        directory = Path(td)
+        batch = directory / "compare_faces.bat"
+        source, output = directory / "ref one.png", directory / "generated two.png"
+        source.write_text("input")
+        output.write_text("output")
+        checks = ('@echo off\n'
+                  'if not exist "compare_faces.bat" exit /b 2\n'
+                  'if not "%~nx1"=="ref one.png" exit /b 3\n'
+                  'if not exist "%~1" exit /b 4\n'
+                  'if not "%~nx2"=="generated two.png" exit /b 5\n'
+                  'if not exist "%~2" exit /b 6\n'
+                  'if not "%~3"=="" exit /b 7\n')
+        for verdict, rc, expected in [("likely", 0, True), ("unlikely", 0, False), ("likely", 1, None)]:
+            batch.write_text(checks + f"echo Estimated Toolpie-style score: 81.9/100 - {verdict} same person\n"
+                             f"exit /b {rc}\n")
+            assert server.compare_faces(f'"{batch}"', source, output) is expected
 
 
 if __name__ == "__main__":

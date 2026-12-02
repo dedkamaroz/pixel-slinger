@@ -9,17 +9,24 @@ const html = fs.readFileSync(__dirname + "/index.html", "utf8");
 // the sliced handler can run outside the page.
 Object.assign(globalThis,{jobStart:()=>({}),jobThumb:()=>{},renderJobsUI:()=>{},svcProvider:()=>null,JOBS:[]});
 
-// Fake the two globals the store block touches. localStorage is the real contract here.
+// The store lives in USERCFG (user_config.json on the server). Every write is sent as one
+// keyed op through post(); record them, so the ops the server receives are checked too.
+const ops = [];
+global.post = async (path, data) => { ops.push([path, data]); return {ok:true}; };
+global.alert = m => { throw new Error("unexpected alert: " + m); };
+// localStorage only matters now as the source of the one-off migration.
 const store = {};
 global.localStorage = {
   getItem: k => (k in store ? store[k] : null),
   setItem: (k, v) => { store[k] = String(v); },
+  key: i => Object.keys(store)[i],
+  get length(){ return Object.keys(store).length; },
 };
 
 // wrapped in a function, or eval's declarations land in this scope and collide
-const { pList, pAdd, pSet, pDel, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar } =
-  eval("(function(){" + html.slice(html.indexOf("const PSEL"), html.indexOf("/* ---------- service form")) +
-    "\nreturn { pList, pAdd, pSet, pDel, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar };})")();
+const { pList, pAdd, pSet, pDel, pDefault, pFirst, cfgState, migrateBrowserPrompts, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar } =
+  eval("(function(){" + html.slice(html.indexOf("let USERCFG"), html.indexOf("/* ---------- service form")) +
+    "\nreturn { pList, pAdd, pSet, pDel, pDefault, pFirst, cfgState: ()=> USERCFG, migrateBrowserPrompts, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar };})")();
 
 // --- ordering ----------------------------------------------------------------
 assert.deepStrictEqual(pList("skin"), [], "an untouched model has no prompts");
@@ -49,9 +56,15 @@ assert.deepStrictEqual(pList("kora").map(p => p.id), [b], "only the named prompt
 pDel("kora", b);
 assert.deepStrictEqual(pList("kora"), []);
 
-// corrupt payload (hand-edited storage, older format) must not blank the whole tab
-store["prompts:kora"] = "{not json";
-assert.deepStrictEqual(pList("kora"), [], "unparseable storage reads as empty, not a throw");
+// --- default prompt: what a fresh tab opens on --------------------------------
+const d1 = pAdd("def", "Older", "o"), d2 = pAdd("def", "Newer", "n");
+assert.strictEqual(pFirst("def").id, d2, "no default: newest first, as before");
+pDefault("def", d1);
+assert.strictEqual(pFirst("def").id, d1, "a default wins over the newest");
+pDel("def", d1);
+assert.strictEqual(pFirst("def").id, d2, "deleting the default falls back to the newest");
+assert(!("def" in cfgState().defaultPrompts), "a deleted default is not left dangling");
+pDefault("def", d2); pDefault("def", null);
 
 // --- coverage: the library is keyed on the field, not on a list of models -----
 // renderService attaches the picker and the counter to any field literally named `prompt`,
@@ -124,6 +137,20 @@ console.log(`ok - video field/mode round trips (${videoModes} combinations acros
 console.log("ok - optional video presets, modes, plural fields and legacy prompts");
 
 (async () => {
+  // --- server ops: one keyed op per change, sent in the order made (the write queue drains
+  // asynchronously, so check once it has) -----------------------------------------------
+  await new Promise(r => setImmediate(r));
+  const opsFor = svc => ops.filter(([, d]) => d.svc === svc).map(([path, d]) =>
+    [path, d.op, d.prompt ? d.prompt.id : d.id]);
+  assert.deepStrictEqual(opsFor("kora"), [
+    ["/api/user-config", "prompt-add", a], ["/api/user-config", "prompt-add", b],
+    ["/api/user-config", "prompt-put", a], ["/api/user-config", "prompt-del", a],
+    ["/api/user-config", "prompt-del", b]], "create, replace and delete, in click order");
+  assert.deepStrictEqual(opsFor("def").map(x => x[1]),
+    ["prompt-add", "prompt-add", "default", "prompt-del", "default", "default"]);
+  assert.strictEqual(opsFor("def").at(-1)[2], null, "clearing a default sends null");
+  console.log("ok - config ops: create/replace/delete/default sent in order");
+
   const calls = [];
   global.post = async (path, data) => {
     calls.push([path,data]);
@@ -159,6 +186,7 @@ console.log("ok - optional video presets, modes, plural fields and legacy prompt
   global.esc=s=>s;
   global.local=()=>{};
   global.LOCAL_TOKEN="test";
+  global.post=async()=>({ok:true});   // prompt-bar writes go to the config store
   global.fetch=async()=>({ok:true,json:async()=>["1.mp4","2.mov"]});
   const titles=["UI motion","UI no video"];
   global.window={prompt:()=>titles.shift()};
@@ -184,13 +212,16 @@ console.log("ok - optional video presets, modes, plural fields and legacy prompt
 
   const page=html.replace(/\r\n/g,"\n");
   new Function(page.match(/<script>([\s\S]*?)<\/script>/)[1]);
-  const start=page.indexOf("send.onclick = async ()=>{");
-  const handler=page.slice(start+"send.onclick = async ()=>{".length,page.indexOf("\n  };\n}",start));
+  const handler=page.slice(page.indexOf("  const doSubmit = async"),page.indexOf("\n}\n\n/* ---------- output naming"));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   const run=new AsyncFunction("svc","state","send","status","out","local","callApi","KLING",
-    "pVideoFields","pPrepareVideos",handler);
+    "pVideoFields","pPrepareVideos",`const CUR_KIND = "video";
+    const jobStart = ()=> ({}), outAbbr = ()=> "", inputName = ()=> "", renderJobsUI = ()=> {}, pgSnap = ()=> ({});
+    ${handler}
+    await send.onclick();`);
   const queued=[];
   const api=async(url,body)=>{queued.push({url,body});return {ok:false,status:400};};
+  await new Promise(r => setImmediate(r));   // let the prompt-bar writes drain first
   global.post=async()=>({url:"https://tunnel.example/files/clip.mp4",reachable:true});
   const motionForm={mode:"motion-control",prompt:"move",video:"/video_reference/1.mp4"};
   await run(svc,motionForm,{}, {},{},()=>{},api,"https://api.example",pVideoFields,pPrepareVideos);
@@ -204,4 +235,44 @@ console.log("ok - optional video presets, modes, plural fields and legacy prompt
   assert.strictEqual(status.textContent,"input prep failed");
   assert.strictEqual(send.disabled,false);
   console.log("ok - real queue handler stages before shaping; missing files stop dispatch; page syntax valid");
+
+  await new Promise(r => setImmediate(r));   // let the prompt-bar writes drain first
+  // --- one-off migration of browser prompts (client half) -------------------------
+  // The flag is only set after the server confirms; a failure leaves it unset (so the next
+  // load retries) and never touches the browser's own copy.
+  for (const k of Object.keys(store)) delete store[k];
+  store["prompts:kora"] = JSON.stringify([{id:1,title:"Old",body:"b"}]);
+  store["outDir"] = "D:/x";
+  global.location = {origin:"http://127.0.0.1:8787"};
+  global.post = async () => ({error:"disk full"});
+  await assert.rejects(migrateBrowserPrompts(), /disk full/);
+  assert.strictEqual(store.promptsMigratedToConfig, undefined, "failed move must retry next load");
+  assert(store["prompts:kora"], "browser copy kept after a failure");
+  let sent;
+  global.post = async (path, data) => { sent = [path, data]; return {ok:true, prompts:1, unparsed:[], backup:"b.json"}; };
+  await migrateBrowserPrompts();
+  assert.strictEqual(sent[0], "/api/migrate-prompts");
+  assert.deepStrictEqual(sent[1].items, {kora: store["prompts:kora"]}, "raw strings for prompts:* keys only");
+  assert(store.promptsMigratedToConfig, "flag set once the server confirms");
+  assert(store["prompts:kora"], "browser copy kept after success too");
+  sent = null; await migrateBrowserPrompts();
+  assert.strictEqual(sent, null, "runs once per browser origin");
+  console.log("ok - browser prompt migration: retries on failure, raw data sent, never deletes the browser copy");
+
+  // --- writes go out one at a time, in click order -------------------------------
+  const order = [];
+  let release;
+  global.post = async (path, data) => {
+    order.push("start " + data.op);
+    if (data.op === "prompt-add") await new Promise(r => release = r);
+    order.push("end " + data.op);
+    return {ok:true};
+  };
+  const q = pAdd("queue", "Q", "q");
+  pDel("queue", q);
+  await new Promise(r => setImmediate(r));
+  assert.deepStrictEqual(order, ["start prompt-add"], "the delete waits for the add to finish");
+  release(); await new Promise(r => setImmediate(r));
+  assert.deepStrictEqual(order, ["start prompt-add", "end prompt-add", "start prompt-del", "end prompt-del"]);
+  console.log("ok - config writes are serialised in the order they were made");
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -14,3 +14,7 @@ tunnel/
 cf.log
 url.txt
 .claude/
+.venv/
+user_config.json
+user_config.json.*
+config_backups/

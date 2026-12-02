@@ -240,11 +240,26 @@ Adding a publisher is one `PUBLISHERS` entry, one nav line and three CSS custom 
 ### Prompt library
 
 Every tab with a prompt box has its own saved-prompt store: a picker above the box listing titles
-newest-first, plus **New** / **Edit** / **Load** / **Delete**. Opening a tab loads the most recent
-prompt. A live character count sits under the field's label - spaces included, titles excluded.
+newest-first, plus **New** / **Edit** / **Load** / **Delete** / **Default**. Opening a tab loads
+that model's default prompt (marked "(default)" in the list; the **Default** button turns green when the
+selected prompt is it, and clicking it again clears it), or the most recent prompt if none is set.
+A live character count sits under the field's label - spaces included, titles excluded.
 
-Prompts live in `localStorage` under `prompts:<service id>`, so they are per-browser and
-per-model, and survive a restart. They are not part of the request payload.
+Prompts, default prompts and post-gen profiles live in `user_config.json` next to `server.py`,
+keyed by model id. The file is gitignored and is created on the first save. Each change is sent
+as one keyed operation, so two open tabs cannot overwrite each other, and the previous file is
+kept as `user_config.json.bak`. If the file will not parse, the server refuses to read or write
+it until it is fixed or moved aside, rather than overwriting it.
+
+**Moving from browser storage.** Earlier versions kept prompts in the browser's `localStorage`.
+The first page load after updating (which `start.bat` opens) moves them automatically. The server
+first writes the raw browser data to `config_backups/browser-prompts-<origin>-<time>.json`, backs
+up any existing `user_config.json`, merges without dropping anything, then re-reads the file and
+checks that every prompt arrived. A prompt whose id is already taken by a different prompt is kept
+as a "(browser copy)". Only after that check passes does the page mark the move as done. The
+browser copy is never deleted, and a failure is reported and retried on the next load. Each browser
+and address (127.0.0.1, localhost, the tunnel) migrates its own prompts the first time it opens
+the page.
 
 The library is attached by `renderService` to any field literally named `prompt`, so a new tab
 inherits the picker, buttons and counter from its ordinary field spec. `test_prompt_store.js`
@@ -311,6 +326,28 @@ A failure stops the chain rather than feeding on a half-written file.
 
 Which scripts run is the local page's decision: a request arriving over the tunnel runs none, the
 same rule that governs the save folder.
+
+#### Post-gen profiles
+
+Each model version can have one profile. Open the model, set the row's slots and **chain** box,
+and click **Set Post-Gen Profile**. The button is amber while the model has no profile and green
+once it has one; clicking it again replaces the profile. A model with a profile loads it into the
+row whenever it opens, and editing the row there only changes a draft until you click Set. Models
+without a profile use the global picks as before. A job runs the picks shown when it was queued,
+even if you have switched to another model by the time it saves.
+
+#### Optional face-likeness gate
+
+Add `POSTIMGGEN_3="D:\Tools\LVFace\compare_faces.bat"` to `.env` (use any unused number).
+Select **compare_faces** in the local page's image post-gen row. It runs first regardless of its selected
+slot, from its own directory, with two paths: the first source/reference image and the generated
+image. Videos and text-only generations skip this check.
+
+Every output in an image batch must pass before any is shown, kept, or handed to the other
+selected scripts. On `unlikely same person`, the whole attempt is discarded and the original
+request is retried, up to **five generations total**. A pinned seed advances on each retry.
+The console reports exhaustion; a script error or missing verdict stops immediately rather
+than spending more generation requests. Retries are new provider requests and may be billed.
 
 ### Running several jobs at once
 
@@ -596,6 +633,7 @@ All offline unless noted:
 python test_server.py          python test_save_naming.py     python test_postprocess.py
 node   test_kling.js           node   test_byteplus.js        node   test_fal_fields.js
 node   test_video_fields.js    node   test_prompt_store.js    node   test_qwen.js
+python test_user_config.py
 python test_skin_matrix.py     # live, needs the Enhancor key, costs nothing:
                                # every payload targets an unresolvable image host
 ```

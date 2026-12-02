@@ -88,9 +88,10 @@ class Element {
   const store={};const localStorage={getItem:k=>store[k]||null,setItem:(k,v)=>store[k]=v};
   const document={createElement:tag=>new Element(tag)}, host=new Element("div");
   let title="Template";const window={prompt:()=>title};const calls=[],errors=[];
-  const block=html.slice(html.indexOf("const PSEL"),html.indexOf("/* ---------- output naming"));
+  const block=html.slice(html.indexOf("let USERCFG"),html.indexOf("/* ---------- output naming"));
   const ui=new Function("SERVICES","AREAS","document","FORM_HOST","localStorage","window","esc","local",
-    "dropZone","callApi","GEMINI","outAbbr","inputName","confirm",block+
+    "dropZone","callApi","GEMINI","outAbbr","inputName","confirm",
+    'const CUR_KIND = "image", postGen = ()=>[], jobStart = ()=>({}), renderJobsUI = ()=>{}, pgApply = ()=>{}, pgSnap = ()=>({}), post = async()=>({ok:true});\nlet CUR_SVC = null;\n' + block +
     "\nreturn {renderService,FORMS,pList};")(
     SERVICES,{},document,host,localStorage,window,s=>s,(...x)=>errors.push(x),()=>new Element("div"),
     async(url,body)=>{calls.push({url,body});return {ok:false,status:400,json:{error:"test response"}};},

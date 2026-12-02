@@ -227,6 +227,9 @@
   button:not(.nb):disabled { opacity: .4; cursor: not-allowed; }
   button.ghost { background: #101315; color: #AEB7BF; border-color: var(--line); }
   button.ghost:hover { background: #171B1E; color: var(--hot); }
+  /* Set Post-Gen Profile: green once this model has a profile, amber while it has none */
+  #pg-set.pg-on  { background: var(--good); color: #04170C; border-color: var(--good); }
+  #pg-set.pg-off { background: var(--warning); color: #201c07; border-color: var(--warning); }
 
   .category {
     display: flex; align-items: center; gap: 10px;
@@ -306,6 +309,8 @@
   .pbar button.p-load:hover { background: linear-gradient(158deg,#F8D471 0%,#DC9E2C 46%,#75500E 100%); }
   .pbar button.p-del  { background: linear-gradient(158deg,#F0674A 0%,#B5231C 46%,#5A0C08 100%);
                         border-color: rgba(255,140,120,.4); color: #240705; }
+  .pbar button.p-def { background: #101315; color: #AEB7BF; border-color: var(--line); }
+  .pbar button.p-def.on { background: linear-gradient(158deg,#5FE08C 0%,#2E9E55 46%,#14562D 100%); color: #04170C; }
   .pbar button.p-del:hover  { background: linear-gradient(158deg,#F98872 0%,#CF3327 46%,#74110C 100%); }
   /* character count hangs under the label's hint, left of the box */
   .pcount { display: block; margin-top: 5px; font-size: 12px; letter-spacing: .1em;
@@ -469,6 +474,7 @@
       <div class="lbl">Post-gen scripts<small id="pg-hint"></small></div>
       <div id="postgen-vid"></div>
       <div id="postgen-img" style="margin-top:8px"></div>
+      <div style="margin-top:8px"><button type="button" id="pg-set">Set Post-Gen Profile</button></div>
     </div>
 
     <div class="body">
@@ -736,11 +742,14 @@ function renderJobsUI(){
 // within a second rather than waiting on the 5s config poll. Idle when nothing is running.
 setInterval(()=>{ if (JOBS.some(j => j.state === "busy")) renderJobsUI(); }, 1000);
 
-function jobStart(svc, statusEl){
+function jobStart(svc, statusEl, pg){
   const pb = svcProvider(svc);
   const job = { id:++JOB_SEQ, provider: pb && pb[0], badge: pb && pb[1],
     model: svcModel(svc), kind: CUR_KIND, state:"busy", statusText:"queued",
-    thumbUrl:null, thumbVid:false, forcedDone:false, errAck:false, el:statusEl, t:new Date() };
+    thumbUrl:null, thumbVid:false, forcedDone:false, errAck:false, el:statusEl, t:new Date(),
+    // The post-gen picks as they stood at submit. A result can land after the user has moved to
+    // a model with a different profile; it must still run the scripts of the model that made it.
+    pg };
   JOBS.push(job);
   renderJobsUI();
   return job;
@@ -907,7 +916,9 @@ function pgRow(el, title, list, slots, store, empty){
     const saved = localStorage.getItem(store + i) || "";
     // A script removed from .env must not keep running from a stale localStorage pick.
     sel.value = list.some(x => x.key === saved) ? saved : "";
-    sel.onchange = ()=> localStorage.setItem(store + i, sel.value);
+    // A model with a profile shows the profile; editing it there is a draft for Set, not a
+    // change to the global picks every other model falls back on.
+    sel.onchange = ()=>{ if (!pgProfile()) localStorage.setItem(store + i, sel.value); };
     wrap.appendChild(sel);
     el.appendChild(wrap);
   }
@@ -918,7 +929,7 @@ function pgRow(el, title, list, slots, store, empty){
   chain.innerHTML = `<input type="checkbox" class="pg-chain"> <span class="note">chain</span>`;
   const box = chain.querySelector("input");
   box.checked = localStorage.getItem(store + "chain") === "1";
-  box.onchange = ()=> localStorage.setItem(store + "chain", box.checked ? "1" : "0");
+  box.onchange = ()=>{ if (!pgProfile()) localStorage.setItem(store + "chain", box.checked ? "1" : "0"); };
   el.appendChild(chain);
 }
 function pgBuild(vid, img, max){
@@ -929,19 +940,57 @@ function pgBuild(vid, img, max){
         "no POSTVIDGEN_n lines in .env");
   pgRow(pgImgEl, "image", img, max, "postimggen",
         "no POSTIMGGEN_n lines in .env");
+  pgApply();
 }
+// Post-gen profiles: one per model id (CUR_SVC), saved in user_config.json. Opening a model
+// that has one loads its picks into the visible row; a model without one shows the global
+// picks exactly as before. Set saves whatever the row shows now, replacing any earlier profile.
+let CUR_SVC = null;
+const pgProfile = ()=> CUR_SVC && USERCFG.postgenProfiles[CUR_SVC];
+const pgSetBtn = document.getElementById("pg-set");
+function pgApply(){
+  const prof = pgProfile();
+  [[pgVidEl, "postvidgen"], [pgImgEl, "postimggen"]].forEach(([el, store])=>{
+    const own = prof && el.style.display !== "none";
+    el.querySelectorAll("select").forEach((sel, i)=>{
+      const want = own ? prof.scripts[i] || "" : localStorage.getItem(store + (i + 1)) || "";
+      sel.value = [...sel.options].some(o => o.value === want) ? want : "";
+    });
+    const box = el.querySelector(".pg-chain");
+    if (box) box.checked = own ? prof.chain : localStorage.getItem(store + "chain") === "1";
+  });
+  pgSetBtn.style.display = CUR_SVC ? "" : "none";
+  pgSetBtn.className = prof ? "pg-on" : "pg-off";
+  pgSetBtn.textContent = prof ? "Replace Post-Gen Profile (set)" : "Set Post-Gen Profile";
+  pgSetBtn.title = prof
+    ? `${CUR_SVC} has a post-gen profile (shown above). Click to replace it with the current selection.`
+    : `${CUR_SVC} has no profile and uses the global picks. Click to save the current selection as its profile.`;
+}
+pgSetBtn.onclick = ()=>{
+  if (!CUR_SVC) return;
+  const el = PG_ROW_VID ? pgVidEl : pgImgEl;
+  const profile = { scripts: [...el.querySelectorAll("select")].map(x => x.value),
+                    chain: !!el.querySelector(".pg-chain")?.checked };
+  USERCFG.postgenProfiles[CUR_SVC] = profile;
+  cfgOp({op:"profile", svc:CUR_SVC, profile});
+  pgApply();
+  const names = profile.scripts.filter(Boolean).map(k => el.querySelector(`option[value="${k}"]`)?.textContent || k);
+  local("sys", `post-gen profile set for ${CUR_SVC}: ${names.join(" -> ") || "no scripts"}${profile.chain ? " (chained)" : ""}`);
+};
 // Which row a tab shows: video generators run video scripts, the editors image ones. The
 // gallery holds both kinds of result, so it shows both rows.
 const PG_HINT = {
   vid: "run on the saved video, in slot order - blank = none. List: POSTVIDGEN_n lines in .env",
-  img: "run on the saved image, in slot order - blank = none. List: POSTIMGGEN_n lines in .env",
+  img: "run on the saved image, in slot order. compare_faces, if selected, runs first for image-to-image jobs.",
   both: "videos run the video row, images the image row, in slot order - blank = none. "
       + "Lists: POSTVIDGEN_n / POSTIMGGEN_n lines in .env",
 };
 const pgHintEl = document.getElementById("pg-hint");
+let PG_ROW_VID = false;                     // which row a model page's profile is read from
 function pgShow(id){
   const grp = GROUPS.find(g => g.items.some(([n])=> n === id));
   const isVid = !grp || /VIDEO/.test(grp.label);
+  PG_ROW_VID = isVid;
   const showImg = !grp || !isVid;
   pgVidEl.style.display = isVid ? "" : "none";
   pgImgEl.style.display = showImg ? "" : "none";
@@ -956,6 +1005,8 @@ const postGen = (isVid)=>{
     [...el.querySelectorAll("select")].map(x=>x.value).filter(Boolean);
 };
 const pgChain = (isVid)=> !!(isVid ? pgVidEl : pgImgEl).querySelector(".pg-chain")?.checked;
+// Both rows as they stand right now - taken when a job is queued and carried on the job.
+const pgSnap = ()=> ({ true: [postGen(true), pgChain(true)], false: [postGen(false), pgChain(false)] });
 
 /* ---------- field spec ---------- */
 const AREAS = {
@@ -2442,8 +2493,11 @@ const SERVICES = {
     title: "Dola-Seedream-5.5 - dola-seedream-5-5-261028",
     arkImage: `${ARK}/images/generations`, model: "dola-seedream-5-5-261028",
     abbr: "sd55p",
+    // Outlier guard (see the submit handler): ~8% of this model's generations re-render
+    // instead of editing. The toggle stays client-side - shape() strips it before send.
+    guard: true,
     // No watermark control on the form: the platform default is on, so it is pinned off here.
-    shape: b => { applyPromptVars(b); b.watermark = false; },
+    shape: b => { applyPromptVars(b); b.watermark = false; delete b.outlier_guard; },
     promptText: proPromptText,
     results: j => (j.data || []).map(d => d.url).filter(Boolean),
     fields: [
@@ -2455,6 +2509,11 @@ const SERVICES = {
         hint:"pick the shape, then the pixels - the ratio is carried by the value itself"}],
       ["output_format","select","Output format",{opts:["png","jpeg"],def:"jpeg"}],
       ["seed","number","Seed",{def:"",min:-1,max:2147483647,hint:"optional - blank is random, -1 also means random"}],
+      ["outlier_guard","bool","Outlier guard",{def:true,
+        hint:"compares the result to the first reference image; a re-rolled generation "
+           + "(RMSE > 30, SSIM < 0.75) is not displayed or saved and the request is retried "
+           + "up to 3 tries; if all 3 re-roll, the last is shown and saved with a console warning. "
+           + "Turn off for prompts that change the image heavily"}],
     ]
   },
   sd5pro: {
@@ -2705,6 +2764,7 @@ function render(id){
   document.getElementById("row-savefolder").style.display = GALLERY_OPEN ? "none" : "";
   document.getElementById("row-postgen").style.display = GALLERY_OPEN ? "none" : "";
   pgShow(id);
+  CUR_SVC = null; pgApply();
   pane.innerHTML = "";
   pane.scrollTop = 0;   // a page arrived at from another one has to start at its own top
   FORM_HOST = pane;
@@ -2730,17 +2790,66 @@ function dropZone(onFile, label){
 }
 
 /* ---------- prompt library ---------- */
-// Stored per service id in localStorage, and hung off the field spec rather than any one
-// model: every model that declares a plain `prompt` textarea - including ones added later -
-// gets the store, the picker and the counter with no extra wiring. A new model only needs
-// its ["prompt","textarea",...] field, as it already does.
-const PSEL = {};                                  // svcId -> selected prompt id, survives re-renders
-const pKey = id => "prompts:" + id;
-function pList(id){                               // newest first
-  try { return (JSON.parse(localStorage.getItem(pKey(id))) || []).sort((a,b)=> b.id - a.id); }
-  catch(e){ return []; }
+// Stored per service id in user_config.json on the server (it used to live in this browser's
+// localStorage; migrateBrowserPrompts moves it across once, below). Hung off the field spec
+// rather than any one model: every model that declares a plain `prompt` textarea - including
+// ones added later - gets the store, the picker and the counter with no extra wiring.
+// USERCFG is the page's copy, loaded before the first render. Every change is applied to it at
+// once and sent to the server as one keyed operation, so the UI never waits on a round trip.
+let USERCFG = {prompts:{}, defaultPrompts:{}, postgenProfiles:{}};
+async function loadUserConfig(){
+  const r = await fetch("/api/user-config", {headers:{"X-Local-Token":LOCAL_TOKEN}});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  USERCFG = j;
 }
-function pWrite(id, list){ localStorage.setItem(pKey(id), JSON.stringify(list)); }
+// Writes go out one at a time, in the order they were made, so an edit can never land after a
+// later delete. A failure re-reads the file before the next write runs, putting the page back in
+// step with what is actually on disk.
+let CFG_QUEUE = Promise.resolve();
+function cfgOp(op){
+  return CFG_QUEUE = CFG_QUEUE.then(async ()=>{
+    let r;
+    try { r = await post("/api/user-config", op); }
+    catch(e){ r = {error: e.message}; }
+    if (r.ok) return;
+    local("err", `NOT SAVED to user_config.json (${op.op} for ${op.svc}): ${r.error || "?"}`);
+    try { await loadUserConfig(); if (typeof pgApply === "function") pgApply(); }
+    catch(e){ local("err", "user_config.json reload failed too: " + e.message); }
+    alert(`Could not save to user_config.json:\n${r.error || "?"}\n\n` +
+          "The change was not saved. Reopen the model's page to see what is stored.");
+  });
+}
+// One-off move of this browser's saved prompts into user_config.json. Runs on every load until
+// it succeeds once for this origin. The server backs up the raw data, merges without dropping
+// anything, re-reads and verifies; only then is the flag set. The localStorage copy is never
+// deleted, so a failure at any step leaves the original exactly where it was.
+const MIGRATED_FLAG = "promptsMigratedToConfig";
+async function migrateBrowserPrompts(){
+  if (localStorage.getItem(MIGRATED_FLAG)) return;
+  const items = {};
+  for (let i = 0; i < localStorage.length; i++){
+    const k = localStorage.key(i);
+    if (k.startsWith("prompts:")) items[k.slice(8)] = localStorage.getItem(k);
+  }
+  if (Object.keys(items).length){
+    const r = await post("/api/migrate-prompts", {origin: location.origin, items});
+    if (!r.ok) throw new Error(r.error || "migration failed");
+    local("sys", `moved ${r.prompts} saved prompts from this browser into user_config.json - backup: ${r.backup}`);
+    if (r.unparsed.length) local("warn", `unreadable browser prompt data for ${r.unparsed.join(", ")} - kept in the backup file`);
+  }
+  localStorage.setItem(MIGRATED_FLAG, new Date().toISOString());
+}
+const PSEL = {};                                  // svcId -> selected prompt id, survives re-renders
+function pList(id){                               // newest first
+  return [...(USERCFG.prompts[id] || [])].sort((a,b)=> b.id - a.id);
+}
+// What a fresh tab opens on: the model's default prompt if one is set, else the newest.
+const pFirst = id => { const l = pList(id); return l.find(p => p.id === USERCFG.defaultPrompts[id]) || l[0]; };
+function pPut(id, rec, op = "prompt-put"){
+  USERCFG.prompts[id] = [rec, ...(USERCFG.prompts[id] || []).filter(p => p.id !== rec.id)];
+  cfgOp({op, svc:id, prompt:rec});
+}
 // The id is what edit and delete match on, and Date.now() repeats when two prompts are
 // saved inside the same millisecond - so bump past anything already taken.
 // `neg` (the negative prompt) rides along for models that have one; it is left off entirely for
@@ -2749,15 +2858,21 @@ function pAdd(id, title, body, neg, video){
   const list = pList(id);
   let pid = Date.now();
   while (list.some(p => p.id === pid)) pid++;
-  list.unshift({id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {})});
-  pWrite(id, list);
+  pPut(id, {id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {})}, "prompt-add");
   return pid;
 }
 function pSet(id, pid, title, body, neg, video){
-  const rec = (p) => ({id:p.id, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {})});
-  pWrite(id, pList(id).map(p => p.id === pid ? rec(p) : p));
+  pPut(id, {id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {})});
 }
-function pDel(id, pid){ pWrite(id, pList(id).filter(p => p.id !== pid)); }
+function pDel(id, pid){
+  USERCFG.prompts[id] = (USERCFG.prompts[id] || []).filter(p => p.id !== pid);
+  if (USERCFG.defaultPrompts[id] === pid) delete USERCFG.defaultPrompts[id];
+  cfgOp({op:"prompt-del", svc:id, id:pid});
+}
+function pDefault(id, pid){
+  if (pid == null) delete USERCFG.defaultPrompts[id]; else USERCFG.defaultPrompts[id] = pid;
+  cfgOp({op:"default", svc:id, id:pid ?? null});
+}
 
 const pVideoName = name => typeof name === "string" && /^\d+\.(mp4|webm|mov|mkv|avi)$/i.test(name);
 const pVideoFields = (svc, state, all=false) => svc.fields.filter(([n,t,l,o]) =>
@@ -2827,15 +2942,25 @@ function promptBar(svcId, ta, apply, fresh, ctx){
   const fill = ()=>{
     const list = pList(svcId);
     sel.innerHTML = list.length
-      ? list.map(p=> `<option value="${p.id}">${esc(p.title)}</option>`).join("")
+      ? list.map(p=> `<option value="${p.id}">${esc(p.title)}${p.id === USERCFG.defaultPrompts[svcId] ? " (default)" : ""}</option>`).join("")
       : `<option value="">- no saved prompts -</option>`;
     if (list.length){
-      if (!list.some(p => p.id === PSEL[svcId])) PSEL[svcId] = list[0].id;
+      if (!list.some(p => p.id === PSEL[svcId])) PSEL[svcId] = pFirst(svcId).id;
       sel.value = PSEL[svcId];
     } else delete PSEL[svcId];
-    [edit, load, del].forEach(b => b.disabled = !list.length);
+    [edit, load, del, def].forEach(b => b.disabled = !list.length);
+    defPaint();
   };
-  sel.onchange = ()=> PSEL[svcId] = Number(sel.value);
+  // Green when the selected prompt is this model's default (click clears it), grey otherwise.
+  const defPaint = ()=>{
+    const on = current() && current().id === USERCFG.defaultPrompts[svcId];
+    def.className = on ? "p-def on" : "p-def";
+    def.textContent = on ? "Default \u2713" : "Default";
+    def.setAttribute("aria-pressed", on ? "true" : "false");
+    def.title = on ? "This prompt opens first on this model - click to clear the default"
+                   : "Open this prompt first whenever this model's page is opened";
+  };
+  sel.onchange = ()=>{ PSEL[svcId] = Number(sel.value); defPaint(); };
 
   const add = btn("p-new", "New", ()=>{
     const title = (window.prompt("Title for this prompt") || "").trim();
@@ -2864,6 +2989,12 @@ function promptBar(svcId, ta, apply, fresh, ctx){
     if (!confirm(`Delete prompt "${p.title}"?`)) return;
     pDel(svcId, p.id); delete PSEL[svcId]; fill();
     local("sys", `prompt "${p.title}" deleted from ${svcId}`);
+  });
+  const def = btn("p-def", "Default", ()=>{
+    const p = current(); if (!p) return;
+    const clear = p.id === USERCFG.defaultPrompts[svcId];
+    pDefault(svcId, clear ? null : p.id); fill();
+    local("sys", clear ? `default prompt cleared for ${svcId}` : `"${p.title}" is now the default prompt for ${svcId}`);
   });
 
   fill();
@@ -2908,11 +3039,11 @@ function promptBar(svcId, ta, apply, fresh, ctx){
     };
   }
   if (fresh){
-    const list = pList(svcId);
-    if (list.length){ PSEL[svcId] = list[0].id; sel.value = list[0].id;
-                      ta.value = list[0].body; apply(list[0].body);
-                      // the negative field renders later in this same pass, so seeding state is enough
-                      if (negKey && "neg" in list[0]) ctx.state[negKey] = list[0].neg || ""; }
+    const first = pFirst(svcId);
+    if (first){ PSEL[svcId] = first.id; sel.value = first.id; defPaint();
+                ta.value = first.body; apply(first.body);
+                // the negative field renders later in this same pass, so seeding state is enough
+                if (negKey && "neg" in first) ctx.state[negKey] = first.neg || ""; }
   }
   return bar;
 }
@@ -2935,6 +3066,8 @@ function renderService(id, state){
   CUR_PROVIDER = (svcProvider(svc) || [null])[0];
   JOBS.forEach(j => { if (j.provider === CUR_PROVIDER && j.state === "error") j.errAck = true; });
   renderJobsUI();
+  // Only on arriving at a model, not on every redraw, so an unsaved draft in the row survives.
+  if (CUR_SVC !== id){ CUR_SVC = id; pgApply(); }
   state = state || FORMS[id];
   const fresh = !state;              // first open of this tab, not a re-render
   // Seed defaults once, then keep the same object across re-renders so switching
@@ -2945,7 +3078,7 @@ function renderService(id, state){
   }
   FORMS[id] = state;
   if (fresh){
-    const latest = pList(id)[0];
+    const latest = pFirst(id);
     if (latest) pLoadVideo(svc, state, latest);
   }
   FORM_HOST.innerHTML = "";
@@ -3172,10 +3305,11 @@ function renderService(id, state){
   const out = OUTS[id] || (OUTS[id] = document.createElement("div"));
   FORM_HOST.appendChild(out);
 
-  send.onclick = async ()=>{
+  const doSubmit = async (run, attempt = 1)=>{
+    const form = run.form;
     const body = {};
     const types = Object.fromEntries(svc.fields.map(f=>[f[0], f[1]]));
-    for (const [k, v] of Object.entries(state)){
+    for (const [k, v] of Object.entries(form)){
       if (v === "" || v === undefined) continue;
       if (Array.isArray(v) && !v.length) continue;
       if (types[k] === "json"){
@@ -3199,13 +3333,23 @@ function renderService(id, state){
     catch(e){ status.className="note bad"; status.textContent="invalid inputs";
               local("err", e.message); send.disabled=false; return; }
     status.textContent = "queuing...";
-    const job = jobStart(svc, status);   // registers it for the badges + gallery
+    // Keep the original settings, but walk a pinned seed to avoid an identical reroll.
+    const seeded = svc.geminiImage ? body.generationConfig : body;
+    if (attempt > 1 && seeded?.seed != null && seeded.seed !== "" && Number(seeded.seed) >= 0)
+      seeded.seed = (Number(seeded.seed) + attempt - 1) % 2147483648;
+    const job = run.job ||= jobStart(svc, status, run.pg);
+    const abbr = outAbbr(svc, form), input = inputName(svc, form);
+    const finish = (urls, id, onAccept) => finishImageAttempt(urls, id, {
+      run, attempt, status, out, abbr, input, job, onAccept,
+      retry: () => doSubmit(run, attempt + 1),
+      store: svc.geminiImage && (u => storeGeminiImage(u, abbr)),
+    });
     // fal queues at the endpoint id itself and polls; Enhancor queues at /queue and webhooks;
     // BytePlus takes the model in the body, so one endpoint serves every model it hosts.
     const ark = svc.ark || svc.arkImage;
     // Kling puts the model in the path, and motion control is a different path on the same
     // model - so the endpoint is a function of the form state, not a constant.
-    const kl = svc.kling && (typeof svc.kling === "function" ? svc.kling(state) : svc.kling);
+    const kl = svc.kling && (typeof svc.kling === "function" ? svc.kling(form) : svc.kling);
     // QwenCloud is ModelArk-shaped - model in the body, one endpoint per kind - except that
     // the video route only queues when asked to by header; without it the call blocks.
     // Paths are relative like Kling's, so the page prefixes the host here.
@@ -3237,25 +3381,19 @@ function renderService(id, state){
       ? await callApi(qw, Object.assign({ model: svc.model }, body),
                       { autoWebhook:false, headers: svc.qwen ? { "X-DashScope-Async": "enable" } : undefined })
       : await callApi(`${svc.base}/queue`, body);
-    send.disabled = false;
+    if (!run.faceGate) send.disabled = false;
     if (!r.ok){ status.textContent = `failed (${r.status})`; status.className="note bad"; renderJobsUI(); return; }
     local("sys", "request submitted");   // the full request/response dump is gone; this is the confirmation
     const j = r.json || {};
-    const abbr = outAbbr(svc, state);
-    const input = inputName(svc, state);
     if (svc.geminiImage){
-      showGeminiImageInfo(out, j);
       const urls = svc.results(j);
       if (!urls.length){
+        showGeminiImageInfo(out, j);
         status.className="note bad";
         status.textContent = "no image: " + (j.promptFeedback?.blockReason || j.candidates?.[0]?.finishReason || "text-only response");
         local("err", `Gemini returned no image: ${JSON.stringify(j).slice(0,1000)}`); renderJobsUI(); return;
       }
-      try {
-        for (const u of urls) showResult(out, await storeGeminiImage(u, abbr), svc.geminiImage, abbr, input, { job });
-        status.textContent=`DONE (${urls.length})`;
-      } catch(e){ status.className="note bad"; status.textContent="image storage failed"; local("err",e.message); renderJobsUI(); }
-      return;
+      return finish(urls, svc.geminiImage, () => showGeminiImageInfo(out, j));
     }
     // Veo hands back a long-running operation name to poll; Omni is synchronous and the one
     // response already carries (a pointer to) the finished clip.
@@ -3276,9 +3414,29 @@ function renderService(id, state){
         status.className = "note bad"; status.textContent = "no image in the response";
         local("err", `${who} returned no image: ${(r.text||"").slice(0,300)}`); renderJobsUI(); return;
       }
-      status.className = "note"; status.textContent = `DONE (${urls.length})`;
-      urls.forEach(u => showResult(out, u, who, abbr, input, { job }));
-      return;
+      // Seedream 5.5 outlier guard: before the result is displayed (and auto-saved to
+      // disk - a rejected roll never reaches showResult, so no file is ever written),
+      // compare it against the first reference image. A re-rolled generation is dropped
+      // with a console note and the same request is resubmitted (seed walked if pinned).
+      if (svc.guard && form.outlier_guard !== false){
+        const src = Array.isArray(form.image) ? form.image[0] : form.image;
+        if (src){
+          status.textContent = "checking output...";
+          let g = null;
+          try {
+            for (const u of urls){ g = await outlierCheck(src, u); if (g.outlier) break; }
+          }
+          catch(e){ g = null; local("warn", `outlier guard skipped: ${e.message}`); }
+          if (g && g.outlier){
+            local("err", `outlier guard: ${who} re-rolled the image (RMSE ${Math.round(g.rmse)}, `
+              + `SSIM ${g.ssim.toFixed(3)}) - result discarded, not displayed and not saved`
+              + (attempt < GUARD_TRIES ? `; retrying (${attempt + 1}/${GUARD_TRIES})` : ""));
+            if (attempt < GUARD_TRIES) return doSubmit(run, attempt + 1);
+            local("warn", "outlier guard: every try re-rolled - showing the last one anyway");
+          }
+        }
+      }
+      return finish(urls, who);
     }
     // Kling's and QwenCloud's top-level request_id names the HTTP call, not the job - the
     // task id is nested: Kling's under data, QwenCloud's under output.
@@ -3287,13 +3445,34 @@ function renderService(id, state){
               : (j.requestId || j.request_id || j.id);
     status.className = "note"; status.textContent = `request ${rid||"?"} queued`;
     if (!rid){ renderJobsUI(); return; }
-    if (svc.fal) trackFal(svc, j, status, out, abbr, input, job);
-    else if (svc.bria) trackBria(svc, j, status, out, abbr, input, job);
-    else if (svc.bfl) trackBfl(svc, j, status, out, abbr, input, job);
+    if (svc.fal && !run.video) return trackFal(svc, j, status, out, abbr, input, job, finish);
+    else if (svc.fal) trackFal(svc, j, status, out, abbr, input, job);
+    else if (svc.bria) return trackBria(svc, j, status, finish);
+    else if (svc.bfl) return trackBfl(svc, j, status, finish);
     else if (svc.kling) trackKling(rid, status, out, abbr, input, job);
     else if (svc.qwen) trackQwen(rid, status, out, abbr, input, job);
     else if (svc.ark) trackArk(svc, rid, status, out, abbr, input, job);
-    else trackRequest(svc.base, rid, r.webhookToken, status, out, abbr, input, job);
+    else return trackRequest(svc.base, rid, r.webhookToken, status, out, abbr, input, job,
+                             run.video ? null : finish);
+  };
+  send.onclick = async ()=>{
+    const form = structuredClone(state), video = CUR_KIND === "video";
+    const scripts = video ? [] : postGen(false);
+    const gate = scripts.length && (CFG.postgenImage || []).find(x =>
+      x.label.toLowerCase() === "compare_faces" && scripts.includes(x.key));
+    const run = {form, video, pg: pgSnap()};
+    if (gate && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)){
+      const sourceImage = firstImageInput(svc, form);
+      if (sourceImage) Object.assign(run, {sourceImage, scripts, faceGate:gate.key,
+                                           chain:pgChain(false), dir:outDir()});
+      else local("warn", "compare_faces skipped: generation has no source image");
+    }
+    try { await doSubmit(run); }
+    catch(e){
+      status.className = "note bad"; status.textContent = "generation workflow failed";
+      local("err", e.message); renderJobsUI();
+    }
+    finally { if (run.faceGate || !run.job || status.className === "note bad") send.disabled = false; }
   };
 }
 
@@ -3315,7 +3494,7 @@ function inputName(svc, state){
 }
 
 /* ---------- polling ---------- */
-async function trackRequest(base, requestId, token, statusEl, outEl, abbr, input, job){
+async function trackRequest(base, requestId, token, statusEl, outEl, abbr, input, job, finish){
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${base}/status`, { request_id: requestId }, { autoWebhook:false });
@@ -3325,6 +3504,7 @@ async function trackRequest(base, requestId, token, statusEl, outEl, abbr, input
     const url = hook?.result || j.result || j.output || j.url;
     if (url){
       reportFal({ text: JSON.stringify(hook||j) + " " + url, headers: r.headers }, requestId);
+      if (finish) return finish([url], requestId);
       statusEl.textContent = `${requestId} :: DONE`; showResult(outEl, url, requestId, abbr, input, { job }); return;
     }
     if (["FAILED","ERROR"].includes(j.status)){ statusEl.className="note bad"; return; }
@@ -3339,7 +3519,7 @@ async function trackRequest(base, requestId, token, statusEl, outEl, abbr, input
 // No webhook on this path: submit hands back status_url and response_url, both GETs.
 // Using the URLs fal returns rather than building them - for a nested endpoint id
 // (bytedance/seedream/v5/pro/edit) the request path is not the endpoint id.
-async function trackFal(svc, sub, statusEl, outEl, abbr, input, job){
+async function trackFal(svc, sub, statusEl, outEl, abbr, input, job, finish){
   const get = url => callApi(url, null, { method:"GET", autoWebhook:false });
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 4000));
@@ -3374,6 +3554,7 @@ async function trackFal(svc, sub, statusEl, outEl, abbr, input, job){
       local("err", `${sub.request_id} completed but the response carried no image: ${(r.text||"").slice(0,300)}`);
       return;
     }
+    if (finish) return finish(urls, sub.request_id);
     statusEl.textContent = `${sub.request_id} :: DONE (${urls.length})`;
     urls.forEach(u => showResult(outEl, u, sub.request_id, abbr, input, { job }));
     return;
@@ -3385,7 +3566,7 @@ async function trackFal(svc, sub, statusEl, outEl, abbr, input, job){
 // Submit returns {request_id, status_url}; the status GET (api_token added by the proxy)
 // carries result.image_url inline on COMPLETED - no separate response fetch, unlike fal.
 // Every route is async; some also accept sync, but one async path keeps them uniform.
-async function trackBria(svc, sub, statusEl, outEl, abbr, input, job){
+async function trackBria(svc, sub, statusEl, finish){
   const id = sub.request_id || "?";
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 4000));
@@ -3405,9 +3586,7 @@ async function trackBria(svc, sub, statusEl, outEl, abbr, input, job){
       statusEl.className = "note bad"; statusEl.textContent = `${id} :: completed with no image URL`;
       local("err", `${id} completed but carried no image: ${(s.text||"").slice(0,300)}`); return;
     }
-    statusEl.textContent = `${id} :: DONE (${urls.length})`;
-    urls.forEach(u => showResult(outEl, u, id, abbr, input, { job }));
-    return;
+    return finish(urls, id);
   }
   statusEl.textContent = `${id} :: timed out polling`;
 }
@@ -3416,7 +3595,7 @@ async function trackBria(svc, sub, statusEl, outEl, abbr, input, job){
 // Submit returns {id, polling_url}; the status GET (x-key added by the proxy) carries
 // result.sample on "Ready". Result URLs are signed and expire in ~10 min, so showResult
 // saves on sight. The moderation and error states below are terminal and end the poll.
-async function trackBfl(svc, sub, statusEl, outEl, abbr, input, job){
+async function trackBfl(svc, sub, statusEl, finish){
   const id = sub.id || "?", url = sub.polling_url;
   if (!url){ statusEl.className = "note bad"; statusEl.textContent = `${id} :: no polling_url in response`; return; }
   for (let i=0; i<150; i++){
@@ -3437,9 +3616,7 @@ async function trackBfl(svc, sub, statusEl, outEl, abbr, input, job){
       statusEl.className = "note bad"; statusEl.textContent = `${id} :: ready with no image URL`;
       local("err", `${id} ready but carried no image: ${(s.text||"").slice(0,300)}`); return;
     }
-    statusEl.textContent = `${id} :: DONE (${urls.length})`;
-    urls.forEach(u => showResult(outEl, u, id, abbr, input, { job }));
-    return;
+    return finish(urls, id);
   }
   statusEl.textContent = `${id} :: timed out polling`;
 }
@@ -3477,7 +3654,7 @@ async function trackArk(svc, id, statusEl, outEl, abbr, input, job){
     urls.forEach(u => showResult(outEl, u, id, abbr, input, { job }));
     // Only present when the form asked for it - the chaining frame for the next clip.
     if (j.content && j.content.last_frame_url)
-      showResult(outEl, j.content.last_frame_url, id + "-last", abbr, input);
+      showResult(outEl, j.content.last_frame_url, id + "-last", abbr, input, { job });
     return;
   }
   statusEl.textContent = `${id} :: timed out polling`;
@@ -3638,6 +3815,102 @@ async function trackOmni(interaction, statusEl, outEl, abbr, input, job){
   statusEl.textContent = `${short} :: timed out polling`;
 }
 
+/* ---------- image post-gen gate ---------- */
+const FACE_TRIES = 5;
+function firstImageInput(svc, form){
+  for (const [name, type, label, opts] of svc.fields){
+    if (!["file","files"].includes(type) || /mask|video|audio|last|tail|^end/i.test(name + " " + label)
+        || (opts?.when && !opts.when(form))) continue;
+    const value = Array.isArray(form[name]) ? form[name][0] : form[name];
+    if (typeof value === "string" && value) return value;
+  }
+  return "";
+}
+
+async function finishImageAttempt(urls, id, { run, attempt, status, out, abbr, input, job, onAccept, retry, store }){
+  let paths;
+  if (run.faceGate){
+    status.textContent = `checking face likeness (${attempt}/${FACE_TRIES})...`;
+    const r = await post("/api/save", { urls, abbr, input, dir:run.dir, scripts:run.scripts,
+      chain:run.chain, sourceImage:run.sourceImage, faceGate:run.faceGate });
+    if (r.rejected && attempt < FACE_TRIES){
+      local("warn", `compare_faces: rejected attempt ${attempt}/${FACE_TRIES}; retrying generation`);
+      return retry();
+    }
+    paths = r.paths;
+    if (paths?.length !== urls.length){
+      status.className = "note bad";
+      status.textContent = r.rejected ? `face comparison failed after ${FACE_TRIES} attempts`
+                                       : `face comparison failed: ${r.error || "invalid save response"}`;
+      local("err", `${abbr}: ${status.textContent}`);
+      renderJobsUI();
+      return;
+    }
+  }
+  onAccept?.();
+  for (const [i, u] of urls.entries()){
+    const url = !paths && store ? await store(u) : u;
+    showResult(out, url, id, abbr, input, {job, savedPath:paths?.[i]});
+  }
+  status.textContent = `${id} :: DONE (${urls.length})`;
+}
+
+/* ---------- Seedream 5.5 outlier guard ---------- */
+// The 20261119 signature study (i2i_model_analysis/signatures/) measured this model
+// re-rendering instead of editing on ~8% of generations: those rolls land at
+// RMSE > 30 with block-SSIM < 0.75 against the source, while every stable
+// portrait-class run sits at RMSE ~2-7 / SSIM ~0.98. Both images are pulled
+// through /api/blob and compared as 512px grayscale canvases - small enough to
+// stay instant, big enough to separate the two modes cleanly.
+const GUARD_TRIES = 3;
+async function outlierCheck(srcUrl, genUrl){
+  // Compare at the source's aspect, capped to 512 on its long side; a generated
+  // image with different dimensions is drawn onto the same canvas, so the pair
+  // always lines up.
+  const rs = await fetch(blobUrl(srcUrl));
+  if (!rs.ok) throw new Error(`source fetch ${rs.status}`);
+  const src = await createImageBitmap(await rs.blob());
+  const s = Math.min(1, 512 / Math.max(src.width, src.height));
+  const w = Math.max(32, Math.round(src.width * s)), h = Math.max(32, Math.round(src.height * s));
+  const gray = async bmp => {
+    const cv = document.createElement("canvas");
+    cv.width = w; cv.height = h;
+    const ctx = cv.getContext("2d", { willReadFrequently: true });
+    try { ctx.drawImage(bmp, 0, 0, w, h); } finally { bmp.close(); }
+    const d = ctx.getImageData(0, 0, w, h).data;
+    const g = new Float64Array(w * h);
+    for (let i = 0, j = 0; i < d.length; i += 4, j++)
+      g[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    return g;
+  };
+  const a = await gray(src);
+  const r = await fetch(blobUrl(genUrl));
+  if (!r.ok) throw new Error(`image fetch ${r.status}`);
+  const b = await gray(await createImageBitmap(await r.blob()));
+  let se = 0;
+  for (let i = 0; i < a.length; i++){ const e = a[i] - b[i]; se += e * e; }
+  const rmse = Math.sqrt(se / a.length);
+  // 16x16 block SSIM, averaged - C1/C2 are the standard (0.01*255)^2 / (0.03*255)^2.
+  const BS = 16, C1 = 6.5025, C2 = 58.5225, N = BS * BS;
+  let sum = 0, n = 0;
+  for (let y = 0; y + BS <= h; y += BS)
+    for (let x = 0; x + BS <= w; x += BS){
+      let ma = 0, mb = 0;
+      for (let j = 0; j < N; j++){ const p = (y + (j >> 4)) * w + x + (j & 15); ma += a[p]; mb += b[p]; }
+      ma /= N; mb /= N;
+      let va = 0, vb = 0, cab = 0;
+      for (let j = 0; j < N; j++){
+        const p = (y + (j >> 4)) * w + x + (j & 15), da = a[p] - ma, db = b[p] - mb;
+        va += da * da; vb += db * db; cab += da * db;
+      }
+      va /= N - 1; vb /= N - 1; cab /= N - 1;
+      sum += ((2 * ma * mb + C1) * (2 * cab + C2)) / ((ma * ma + mb * mb + C1) * (va + vb + C2));
+      n++;
+    }
+  const ssim = n ? sum / n : 1;
+  return { outlier: rmse > 30 && ssim < 0.75, rmse, ssim };
+}
+
 function showResult(el, url, id, abbr, input, opts={}){
   const isVid = opts.video || /\.(mp4|webm|mov)(\?|$)/i.test(url);
   const preview = opts.previewUrl || url;    // key-gated downloads preview through /api/blob
@@ -3651,25 +3924,30 @@ function showResult(el, url, id, abbr, input, opts={}){
     : `<img src="${esc(preview)}" alt="${label} result">`;
   const meta = document.createElement("div"); meta.className = "meta";
   const idb = document.createElement("b"); idb.textContent = id;
-  meta.append(idb, document.createTextNode(" " + url));
+  meta.append(idb, document.createTextNode(" " + (url.startsWith("data:") ? "(inline image)" : url)));
   c.appendChild(meta);
   const b = document.createElement("button"); b.className="ghost"; b.style.margin="0 9px 9px";
   const save = async ()=>{
     b.disabled = true; b.textContent = "Saving...";
-    if (srcDir && !postGen(isVid).length){
+    const [scripts, chain] = opts.job?.pg?.[isVid] || [postGen(isVid), pgChain(isVid)];
+    if (srcDir && !scripts.length){
       try { b.title = await srcSave(url, abbr, isVid, input); b.textContent = "Saved"; }
       catch(e){ b.textContent = "Retry save"; local("err", "save failed: " + e.message); }
       b.disabled = false;
       return;
     }
-    const r = await post("/api/save", { url, dir: outDir(), abbr, input, scripts: postGen(isVid), chain: pgChain(isVid) });
+    const r = await post("/api/save", { url, dir: outDir(), abbr, input, scripts, chain });
     b.disabled = false;
     if (r.path){ b.textContent = "Saved"; b.title = r.path; }
     else { b.textContent = "Retry save"; local("err", "save failed: " + (r.error||"?")); }
   };
-  b.onclick = save;
   c.appendChild(b);
   el.prepend(c);
+  if (opts.savedPath){
+    b.textContent = "Saved"; b.title = opts.savedPath; b.disabled = true;
+    return;
+  }
+  b.onclick = save;
   // Results are on their CDN, not ours - grab it the moment it lands rather than
   // waiting for a click that might come after the URL has expired.
   save();
@@ -3751,8 +4029,19 @@ function lightbox(url, isVid){
   document.body.appendChild(ov);
 }
 
-render(GROUPS[0].items[0][0]);
-local("sys","console ready - requests and responses appear here as they happen");
+(async ()=>{
+  try { await migrateBrowserPrompts(); }
+  catch(e){
+    local("err", "saved-prompt migration to user_config.json failed: " + e.message +
+          " - your prompts are untouched in this browser; it retries on the next page load");
+    alert("Moving your saved prompts into user_config.json failed:\n" + e.message +
+          "\n\nNothing was deleted - they are still in this browser, and the move retries next time the page loads.");
+  }
+  try { await loadUserConfig(); }
+  catch(e){ local("err", "user_config.json did not load: " + e.message + " - saved prompts and post-gen profiles are unavailable"); }
+  render(GROUPS[0].items[0][0]);
+  local("sys","console ready - requests and responses appear here as they happen");
+})();
 </script>
 </body>
 </html>

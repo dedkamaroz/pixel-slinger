@@ -85,20 +85,75 @@ assert.deepStrictEqual(imageResults({candidates:[{content:{parts:[{inlineData:{m
 (async()=>{
   const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
   // Exercise the actual send handler, not a reimplementation of dispatch.
-  const handler = html.slice(html.indexOf("send.onclick = async ()=>{") + "send.onclick = async ()=>{".length,
-    html.indexOf("\n  };\n}", html.indexOf("send.onclick = async ()=>{")));
+  const handler = html.slice(html.indexOf("  const doSubmit = async"),html.indexOf("\n}\n\n/* ---------- output naming"));
+  const flow = html.slice(html.indexOf("const FACE_TRIES"),html.indexOf("/* ---------- Seedream 5.5 outlier guard"));
+  const run = new AsyncFunction("svc","state","send","status","out","local","callApi","GEMINI",
+    "outAbbr","inputName","showResult","storeGeminiImage","showGeminiImageInfo","pVideoFields","pPrepareVideos",
+    "CFG","postGen","pgChain","outDir","location","CUR_KIND","jobStart","renderJobsUI","post","setTimeout",
+    "const pgSnap = ()=> ({});\n" + html.slice(html.indexOf("async function trackFal("),html.indexOf("/* ---------- bria polling"))
+    + flow + handler + "\nawait send.onclick();");
+  const gemini = "https://generativelanguage.googleapis.com/v1beta", location = {hostname:"localhost"};
+  const noOp = ()=>{}, image = "http://localhost/files/ref.png";
   for (const [id, model] of models) {
     const svc = SERVICES[id], status={}, send={}, out={}, calls=[], shown=[];
     const state = {prompt:"Edit", aspectRatio:"1:1", imageSize:spec(svc,"imageSize")?.def};
-    const run = new AsyncFunction("svc","state","send","status","out","local","callApi","GEMINI",
-      "outAbbr","inputName","showResult","storeGeminiImage","showGeminiImageInfo","pVideoFields","pPrepareVideos", handler);
     await run(svc,state,send,status,out,()=>{},async(url,body)=>{calls.push({url,body});return {ok:true,json:response};},
-      "https://generativelanguage.googleapis.com/v1beta",()=>id,()=>"source",
-      (...args)=>shown.push(args),async u=>{assert.match(u,/^data:image\/png/);return "http://127.0.0.1/files/output.png";},()=>{},pVideoFields,pPrepareVideos);
+      gemini,()=>id,()=>"source",
+      (...args)=>shown.push(args),async u=>{assert.match(u,/^data:image\/png/);return "http://127.0.0.1/files/output.png";},()=>{},pVideoFields,pPrepareVideos,
+      {},()=>[],noOp,noOp,location,"image",()=>({}),noOp,noOp);
     assert.strictEqual(calls[0].url,`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`);
     assert.strictEqual(shown[0][1],"http://127.0.0.1/files/output.png");
     assert.strictEqual(send.disabled,false);
     assert.match(status.textContent,/DONE/);
+  }
+  for (const outcome of ["pass", "reject", "error"]) {
+    const status={}, send={}, state={prompt:"Keep this", images:[image], seed:12};
+    const calls=[], shown=[], posts=[], logs=[];
+    let jobs=0;
+    await run({...SERVICES.nb21, prep:async()=>{}},state,send,status,{},(...x)=>logs.push(x),
+      async(url,body)=>{ calls.push(structuredClone(body)); return {ok:true,json:response}; },
+      gemini,()=>"nb21",()=>"ref",(...args)=>shown.push(args),
+      ()=>assert.fail("guarded inline output must not create upload files"),noOp,pVideoFields,pPrepareVideos,
+      {postgenImage:[{label:"compare_faces",key:"POSTIMGGEN_2"}]},
+      ()=>["POSTIMGGEN_1","POSTIMGGEN_2"],()=>true,()=>"original folder",location,
+      "image",()=>{ jobs++; return {}; },noOp,async(path,body)=>{
+        posts.push(body);
+        state.prompt="Changed"; state.images=["another"]; state.seed=99;
+        if (outcome==="error") return {error:"GPU unavailable"};
+        return outcome==="pass" && posts.length===2 ? {paths:["accepted.png"]} : {rejected:true};
+      });
+    assert.strictEqual(jobs,1);
+    assert.strictEqual(posts.length,outcome==="pass" ? 2 : outcome==="error" ? 1 : 5);
+    assert(posts.every(p=>p.sourceImage===image && p.dir==="original folder" && p.chain));
+    assert(calls.every((b,i)=>b.contents[0].parts.at(-1).text==="Keep this" && b.generationConfig.seed===12+i));
+    assert.strictEqual(shown.length,outcome==="pass" ? 1 : 0);
+    if (shown.length) assert.strictEqual(shown[0][5].savedPath,"accepted.png");
+    else assert(logs.some(([k,t])=>k==="err" && (outcome==="error" ? /GPU unavailable/ : /5 attempts/).test(t)));
+    assert.strictEqual(send.disabled,false);
+  }
+  {
+    const status={}, shown=[], states=[];
+    const svc = {fal:"image/model", fields:[["image_url","file","Source image",{}]],
+      results: j=>j.images};
+    let submissions=0;
+    await run(svc,{image_url:image},{},status,{},noOp,async (url,body,opts)=>{
+        if (opts.method !== "GET") {
+          assert.strictEqual(body.image_url,image);
+          return {ok:true,json:{request_id:++submissions,status_url:"status",response_url:"result"}};
+        }
+        return url==="status" ? {status:200,json:{status:"COMPLETED"}} :
+          {status:200,json:{images:[`https://cdn.example/${submissions}.png`]}};
+      },gemini,()=>"fal",()=>"ref",(...args)=>shown.push(args),noOp,noOp,pVideoFields,pPrepareVideos,
+      {postgenImage:[{label:"compare_faces",key:"slot"}]},()=>["slot"],noOp,noOp,location,"image",
+      ()=>({}),noOp,async(path,body)=>{
+        assert.strictEqual(body.urls[0],`https://cdn.example/${submissions}.png`);
+        states.push(status.textContent);
+        assert.strictEqual(shown.length,0);
+        return submissions===1 ? {rejected:true} : {paths:["accepted.png"]};
+      },resolve=>resolve());
+    assert.strictEqual(submissions,2);
+    assert.deepStrictEqual(shown.map(args=>args[1]),["https://cdn.example/2.png"]);
+    assert(states.every(s=>s.startsWith("checking face likeness")));
   }
   let fetches=[];
   const prepSrc = html.slice(html.indexOf("async function geminiImagePrep"),html.indexOf("function geminiImageShape"));
