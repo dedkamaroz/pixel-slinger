@@ -40,22 +40,24 @@ Nano Banana Pro defaults to **9:16, 2K, IMAGE, 1 candidate**, with thoughts off.
 Candidate Count, Response Content and Return Thoughts are hidden; Seed remains editable.
 Other Gemini forms are unchanged.
 
-### Nano Banana Pro prompt variables
+### Prompt variables
 
 Use optional placeholders in the prompt template:
 
 ```text
 Set the scene in the {{location}} during the {{time_of_day}},
-with a subtle {{expression}} expression. Preserve the person's identity.
+wearing {{wardrobe}}, with a subtle {{expression}} expression. Preserve the person's identity.
 ```
 
-Choose **Time of day**, **Location**, and **Subtle face expression** from the dropdowns.
+Choose **Time of day**, **Location**, **Subtle face expression** and **Wardrobe** from the dropdowns.
+**Random** draws a value each time you queue a request; the console shows which. Automatic retries
+of that request keep the same value. Edit the available values on the **Configuration** tab.
 Help under the Prompt label lists the placeholders; the template stays editable. New/Edit save the
 original placeholders, so Load can reuse them with different selections. Choices survive
 switching tabs during the session; Clear inputs resets them. Only placeholders actually
 used in the template require a selection before queueing. Prompts without placeholders
-work as before. The resolved text, not the placeholders or dropdown fields, is sent to Gemini.
-This is currently available only on Nano Banana Pro. Check with `node test_prompt_variables.js`.
+work as before. The resolved text, not the placeholders or dropdown fields, is sent to the provider.
+Available on Nano Banana Pro, both Seedream models, FLUX.1 Kontext and the Qwen-Image models. Check with `node test_prompt_variables.js`.
 
 On the other models, controls cover aspect ratio, model-specific resolution and thinking levels,
 response modalities, sampling, seed, token/candidate limits, stop sequences,
@@ -192,7 +194,7 @@ The tunnel is a reverse proxy, not storage. Files only ever live in `uploads/` o
 
 ## Tabs
 
-The nav is three guarded-switch groups plus a standalone Gallery switch. Lift a guard to see the
+The nav is three guarded-switch groups plus standalone Gallery and Configuration switches. Lift a guard to see the
 models inside; picking one latches that switch and loads its form.
 
 **Image Editors**
@@ -213,6 +215,11 @@ models inside; picking one latches that switch and loads its form.
 | fal.ai | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` (opens here), `fal-ai/bytedance/seedance/v1.5/pro/image-to-video`, `fal-ai/kling-video/v2.6/pro/image-to-video` |
 
 **Gallery** - webhook results with save-to-disk, plus request history.
+
+**Configuration** - the prompt-variable values and the post-gen scripts, up to eight per category.
+Both are stored in `config.json` next to `server.py`, which is gitignored. The first run creates it
+and moves any `POSTVIDGEN_n` / `POSTIMGGEN_n` lines out of `.env`; the removed lines are kept in
+`config_backups/`. The tab works only on the computer running the server, not through the tunnel.
 
 The Enhancor tabs (Skin, Portrait, Image Editor F/A, Kora, Upscale, Detailed, and five video
 models) are hidden while the switch is off. Turning it on refills the Portrait Enhancors group,
@@ -300,22 +307,14 @@ on a CDN and do expire, which is why the save no longer waits for a click.
 ### Post-generation scripts
 
 Saved output can be put through local scripts, up to three per file in an order you choose.
-**Videos** and **images** have separate lists that never mix. Both come from `.env`, one line
-per script:
+**Videos** and **images** have separate lists that never mix. Set them on the **Configuration**
+tab, up to eight scripts each.
 
-```
-POSTVIDGEN_1="C:\Scripts\PostProcessing_Script.bat"
-POSTVIDGEN_2="C:\Scripts\Deai.bat"
-
-POSTIMGGEN_1="D:\Tools\upscale\img.bat"
-```
-
-Add `POSTVIDGEN_4`, `POSTIMGGEN_2`... to offer more; each list is presented in numeric order and
-the slot number **is** the run order. A blank slot runs nothing, and three is the ceiling per
-file however many are defined. Only the row that applies to the open tab is shown, and a hidden
-row runs nothing. Each row has a **chain** box, off by default: off, every picked script runs on
-the original saved file; on, each script is handed what the one before it wrote. The drop-down label is the command's own filename, and the lists refresh from
-`.env` on the next config poll - no restart.
+In a model's post-gen row the slot number **is** the run order. A blank slot runs nothing, and three
+is the ceiling per file however many are defined. Only the row that applies to the open tab is shown,
+and a hidden row runs nothing. Each row has a **chain** box, off by default: off, every picked script
+runs on the original saved file; on, each script is handed what the one before it wrote. The
+drop-down label is the command's own filename, and saved changes apply without a restart.
 
 Each command runs with **its own folder as the working directory**, so a relative venv activates,
 and with `stdin` at DEVNULL so a trailing `pause` gets EOF rather than waiting on a keypress. The
@@ -338,7 +337,7 @@ even if you have switched to another model by the time it saves.
 
 #### Optional face-likeness gate
 
-Add `POSTIMGGEN_3="D:\Tools\LVFace\compare_faces.bat"` to `.env` (use any unused number).
+Add `D:\Tools\LVFace\compare_faces.bat` as an image script on the **Configuration** tab.
 Select **compare_faces** in the local page's image post-gen row. It runs first regardless of its selected
 slot, from its own directory, with two paths: the first source/reference image and the generated
 image. Videos and text-only generations skip this check.
@@ -633,7 +632,7 @@ All offline unless noted:
 python test_server.py          python test_save_naming.py     python test_postprocess.py
 node   test_kling.js           node   test_byteplus.js        node   test_fal_fields.js
 node   test_video_fields.js    node   test_prompt_store.js    node   test_qwen.js
-python test_user_config.py
+python test_user_config.py     python test_config.py
 python test_skin_matrix.py     # live, needs the Enhancor key, costs nothing:
                                # every payload targets an unresolvable image host
 ```

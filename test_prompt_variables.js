@@ -5,7 +5,9 @@ const html = fs.readFileSync(__dirname + "/index.html","utf8").replace(/\r\n/g,"
 // sliced renderService can run outside the page.
 Object.assign(globalThis,{jobStart:()=>({}),jobThumb:()=>{},renderJobsUI:()=>{},svcProvider:()=>null,JOBS:[]});
 const API="https://api.example", ARK="https://ark.example";
-const SERVICES=eval(html.slice(html.indexOf("const AREAS"),html.indexOf("const GROUPS"))+"\nSERVICES");
+const SERVICES=eval(html.slice(html.indexOf("const AREAS"),html.indexOf("const GROUPS"))+"\nsetPromptVars({time_of_day:['morning','day','evening','night'],"
+  + "location:['living room','bedroom','kitchen','bathroom','dining room','hallway','backyard','office'],"
+  + "expression:['bored','annoyed','impatient','happy','distracted'],wardrobe:['suit','hoodie']});SERVICES");
 const pro=SERVICES.nbpro;
 assert.strictEqual(typeof pro.promptText,"function","Pro needs template substitution");
 const template="At {{time_of_day}}, in the {{location}}, with a subtle {{expression}} expression. Again: {{ time_of_day }}.";
@@ -15,7 +17,7 @@ assert.strictEqual(pro.promptText(state),expected);
 assert.strictEqual(state.prompt,template,"resolving must preserve reusable template");
 for (const [key,values] of Object.entries({time_of_day:["morning","day","evening","night"],
   location:["living room","bedroom","kitchen","bathroom","dining room","hallway","backyard","office"],
-  expression:["bored","annoyed","impatient","happy","distracted"]})) {
+  expression:["bored","annoyed","impatient","happy","distracted"],wardrobe:["suit","hoodie"]})) {
   const field=pro.fields.find(f=>f[0]===key);
   assert(field && field[1]==="select" && field[3].rerender);
   assert.strictEqual(field[3].def,"");
@@ -23,7 +25,7 @@ for (const [key,values] of Object.entries({time_of_day:["morning","day","evening
     assert(field[3].opts.includes(value));
     assert.strictEqual(pro.promptText({prompt:`{{${key}}}`,[key]:value}),value);
   }
-  for (const value of [undefined,"","bogus","<script>"]) {
+  for (const value of [undefined,"","Random","bogus","<script>"]) {
     assert.throws(()=>pro.promptText({prompt:`{{${key}}}`,[key]:value}), /Choose/);
     assert.strictEqual(pro.promptText({prompt:`{{${key}}}`,[key]:value},false),`{{${key}}}`);
   }
@@ -32,7 +34,7 @@ assert.strictEqual(pro.promptText({prompt:"A happy morning in an office"}),"A ha
 assert.strictEqual(pro.promptText({prompt:""}),"");
 const wire={...state}; pro.shape(wire);
 assert.strictEqual(wire.contents[0].parts[0].text,expected);
-for (const key of ["time_of_day","location","expression"]) assert(!(key in wire));
+for (const key of ["time_of_day","location","expression","wardrobe"]) assert(!(key in wire));
 assert.strictEqual(wire.generationConfig.candidateCount,1);
 // Prompt variables now ride on Nano Banana Pro plus both Seedream models, FLUX.1 Kontext,
 // and all three Qwen-Image models. Every other service must stay free of them.
@@ -41,7 +43,7 @@ for (const id of VAR_MODELS) {
   const svc=SERVICES[id];
   assert(svc,`${id} missing`);
   assert.strictEqual(typeof svc.promptText,"function",`${id} must expand templates`);
-  for (const key of ["time_of_day","location","expression"]) {
+  for (const key of ["time_of_day","location","expression","wardrobe"]) {
     const field=svc.fields.find(f=>f[0]===key);
     assert(field && field[1]==="select" && field[3].rerender,`${id} must gain a ${key} selector`);
   }
@@ -50,7 +52,7 @@ for (const id of VAR_MODELS) {
 }
 for (const [id,svc] of Object.entries(SERVICES)) if (!VAR_MODELS.includes(id)) {
   assert(!svc.promptText,`${id} must not expand templates`);
-  assert(!svc.fields.some(f=>["time_of_day","location","expression"].includes(f[0])),`${id} must not gain selectors`);
+  assert(!svc.fields.some(f=>["time_of_day","location","expression","wardrobe"].includes(f[0])),`${id} must not gain selectors`);
 }
 // Each transport resolves the template into the prompt it actually sends and drops the
 // selector keys so they do not ride into the request body.
@@ -61,7 +63,7 @@ assert.strictEqual(bflWire.prompt,expected);
 const qwWire={...state,size:"1152x2048"}; SERVICES.qwenimg30pro.shape(qwWire);
 assert.strictEqual(qwWire.input.messages[0].content[0].text,expected);
 for (const wire of [sdWire,bflWire,qwWire])
-  for (const key of ["time_of_day","location","expression"]) assert(!(key in wire));
+  for (const key of ["time_of_day","location","expression","wardrobe"]) assert(!(key in wire));
 console.log("ok - variable options, replacement, validation, template preservation, per-transport wire shape and model isolation");
 
 // Minimal DOM runs the actual form renderer and saved-prompt handlers.
@@ -100,7 +102,7 @@ class Element {
   const button=label=>host.querySelectorAll("button").find(el=>el.textContent===label);
   const change=(label,value)=>{const el=find(label);assert(el,`missing ${label}`);el.value=value;el.onchange();};
   ui.renderService("nbpro");
-  const help="Use {{time_of_day}}, {{location}}, {{expression}}. Use the selectors below to choose their values.";
+  const help="Use {{time_of_day}}, {{location}}, {{expression}}, {{wardrobe}}. Use the selectors below to choose their values.";
   const hasLabelHelp=()=>host.querySelectorAll(".lbl").some(label=>label.children.some(el=>el.tagName==="small" && el.textContent===help));
   assert(hasLabelHelp(),"variable instructions belong in the left prompt label");
   assert(!find("Prompt preview"),"duplicate prompt preview must be removed");
@@ -120,7 +122,7 @@ class Element {
   await button("Queue request").onclick();
   assert.strictEqual(calls.length,1);assert.match(calls[0].url,/gemini-3-pro-image:generateContent$/);
   assert.strictEqual(calls[0].body.contents[0].parts[0].text,expected);
-  for (const key of ["time_of_day","location","expression"]) assert(!(key in calls[0].body));
+  for (const key of ["time_of_day","location","expression","wardrobe"]) assert(!(key in calls[0].body));
   assert.strictEqual(ui.FORMS.nbpro.prompt,template);
   change("Time of day","night");
   assert(pro.promptText(ui.FORMS.nbpro).includes("At night,"));
@@ -144,6 +146,16 @@ class Element {
   assert.strictEqual(calls[1].body.contents[0].parts[0].text,"Keep this literal prompt");
   button("Clear inputs").onclick();
   assert.strictEqual(find("Prompt template").value,"Keep this literal prompt");
+  // Random draws a configured value per click, the same one wherever the placeholder repeats,
+  // and stays selected on the form.
+  ta=find("Prompt template");ta.value="{{wardrobe}}/{{wardrobe}}";ta.oninput();change("Wardrobe","Random");
+  const seen=new Set();
+  for (let i=0;i<60;i++){
+    await button("Queue request").onclick();
+    seen.add(calls.at(-1).body.contents[0].parts[0].text);
+  }
+  assert.deepStrictEqual([...seen].sort(),["hoodie/hoodie","suit/suit"]);
+  assert.strictEqual(ui.FORMS.nbpro.wardrobe,"Random");
   // Prompt markup stays in the input and creates no extra view.
   ta=find("Prompt template");ta.value="<img src=x onerror=alert(1)> {{expression}}";ta.oninput();
   assert(find("Prompt template").value.includes("<img src=x onerror=alert(1)>"));

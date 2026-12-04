@@ -20,6 +20,7 @@ Five providers, five auth schemes, picked per request by hostname:
 """
 import atexit
 import base64
+import itertools
 import json
 import mimetypes
 import os
@@ -491,6 +492,7 @@ VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
 MAX_POSTGEN = 3          # script slots per saved file, video or image
+MAX_SCRIPTS = 8          # scripts on offer per category, in config.json
 VID_PREFIX, IMG_PREFIX = "POSTVIDGEN", "POSTIMGGEN"
 FACE_SCRIPT = "compare_faces"
 FACE_TIMEOUT = 600       # seconds; a stalled comparison fails the check instead of hanging
@@ -507,7 +509,7 @@ def reference_video(name):
 
 
 def media_kind(path):
-    """(env prefix, extensions to look for downstream) for a saved file, or (None, None)
+    """(script key prefix, extensions to look for downstream) for a saved file, or (None, None)
     if it is neither video nor image. Videos and images have separate script lists so a
     video filter is never handed a still, or the other way round.
     """
@@ -520,29 +522,25 @@ def media_kind(path):
 
 
 def _argv(cmd):
-    """Split a .env command line. posix=False keeps Windows backslashes intact, but it
-    also keeps the quotes, so strip those off each token."""
-    return [t.strip('"') for t in shlex.split(cmd.strip(), posix=False) if t]
+    """Split a command line. posix=False keeps Windows backslashes intact, but it also
+    keeps the quotes, so strip those off each token. A bare path to an existing file is
+    taken whole, so one with spaces works without quotes."""
+    cmd = cmd.strip()
+    if Path(cmd).is_file():
+        return [cmd]
+    return [t.strip("\"'") for t in shlex.split(cmd, posix=False) if t]
 
 
 def postgen_scripts(prefix):
-    """Every <prefix>_<n> line in .env, in numeric order - POSTVIDGEN_<n> for videos,
-    POSTIMGGEN_<n> for images.
-
-    One line adds a script and it appears in the drop-downs - nothing else to register.
-    The label is the command's own filename, so there is no second name to keep in sync.
-    """
-    out = []
-    for k, v in load_env().items():
-        m = re.fullmatch(rf"{prefix}_(\d+)", k.strip())
-        if not m or not v.strip():
-            continue
-        argv = _argv(v)
-        if not argv:
-            continue
-        out.append({"key": k.strip(), "n": int(m.group(1)),
-                    "label": PureWindowsPath(argv[0]).stem, "cmd": v.strip()})
-    return sorted(out, key=lambda s: s["n"])
+    """The scripts config.json holds for one category, in slot order. The label is the
+    command's own filename, so there is no second name to keep in sync. An unreadable
+    config.json offers none; /api/config reports why."""
+    try:
+        scripts = read_config()["scripts"]
+    except (OSError, ValueError):
+        return []
+    return [{"key": key, "label": PureWindowsPath(_argv(cmd)[0]).stem, "cmd": cmd}
+            for key, cmd in scripts.items() if key.startswith(prefix + "_")]
 
 
 def face_verdict(output):
@@ -648,7 +646,7 @@ def chain_output(path, before, exts):
 
     ponytail: newest-new-file heuristic. The scripts share no output-naming convention
     (rPPG writes <stem>_dm<n>.mp4, others write their own), so there is nothing to key
-    on. If a script ever writes several videos at once, give .env a per-script output
+    on. If a script ever writes several videos at once, give config.json a per-script output
     pattern instead.
     """
     new = [f for f in path.parent.iterdir()
@@ -677,7 +675,7 @@ def postprocess(path, keys, chain=False):
     for key in list(keys)[:MAX_POSTGEN]:
         spec = scripts.get(key)
         if not spec:
-            log("warn", f"post-gen script {key} is not defined in .env - skipping",
+            log("warn", f"post-gen script {key} is not defined in config.json - skipping",
                 {"postgen": True})
             continue
         if spec["label"].lower() == FACE_SCRIPT:
@@ -705,7 +703,7 @@ ENHANCOR_FLAG = "const ENHANCOR_ON = "
 # overwritten: every read and write refuses until it is fixed or moved aside.
 USER_CONFIG = ROOT / "user_config.json"
 CONFIG_BACKUPS = ROOT / "config_backups"
-_cfg_lock = threading.Lock()
+_cfg_lock = threading.RLock()
 CFG_SECTIONS = ("prompts", "defaultPrompts", "postgenProfiles")
 
 
@@ -867,6 +865,125 @@ def migrate_browser_prompts(origin, items, path=None, backups=None):
     return {"prompts": len(incoming), "unparsed": unparsed, "backup": str(backup)}
 
 
+# --- config.json: prompt variables and post-gen scripts ---------------------------
+# Machine-local and gitignored; edited on the page's Configuration tab. ensure_config()
+# creates it on the first run, taking over the POSTVIDGEN_n / POSTIMGGEN_n lines that used
+# to live in .env. Like user_config.json, a file that will not parse is never overwritten.
+CONFIG = ROOT / "config.json"
+DEFAULT_VARIABLES = {
+    "time_of_day": ["morning", "day", "evening", "night"],
+    "location": ["living room", "bedroom", "kitchen", "bathroom", "dining room", "hallway",
+                 "backyard", "office"],
+    "expression": ["bored", "annoyed", "impatient", "happy", "distracted"],
+    "wardrobe": ["a t-shirt and jeans", "a hoodie", "a business shirt", "a suit", "a knitted jumper",
+                 "a summer dress", "activewear", "pyjamas"],
+}
+
+
+def check_config(cfg):
+    """A clean copy of cfg, scripts in slot order. Raises ValueError on anything malformed."""
+    if not (isinstance(cfg, dict) and isinstance(cfg.get("variables"), dict)
+            and isinstance(cfg.get("scripts"), dict)):
+        raise ValueError("expected 'variables' and 'scripts' objects")
+    variables, scripts = {}, {}
+    for name, default in DEFAULT_VARIABLES.items():
+        vals = cfg["variables"].get(name, default)
+        if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
+            raise ValueError(f"{name} must be a list of text values")
+        vals = list(dict.fromkeys(v.strip() for v in vals if v.strip()))
+        if "random" in (v.lower() for v in vals):
+            raise ValueError(f"{name}: Random is built in and cannot be a value")
+        variables[name] = vals
+    slots = [f"{p}_{n}" for p in (VID_PREFIX, IMG_PREFIX) for n in range(1, MAX_SCRIPTS + 1)]
+    extra = set(cfg["scripts"]) - set(slots)
+    if extra:
+        raise ValueError(f"unknown script slots {sorted(extra)} - {MAX_SCRIPTS} per category")
+    for key in slots:
+        cmd = cfg["scripts"].get(key, "")
+        if not isinstance(cmd, str):
+            raise ValueError(f"{key} must be a command")
+        if not cmd.strip():
+            continue
+        try:
+            argv = _argv(cmd)
+        except ValueError as e:
+            raise ValueError(f"{key}: {e}") from e
+        if not argv or not argv[0]:
+            raise ValueError(f"{key} names no program")
+        scripts[key] = cmd.strip()
+    return {"variables": variables, "scripts": scripts}
+
+
+def read_config(path=None):
+    path = path or CONFIG
+    with _cfg_lock:            # Windows refuses to replace a file another thread has open
+        text = path.read_text(encoding="utf-8") if path.exists() else '{"variables": {}, "scripts": {}}'
+    return check_config(json.loads(text))
+
+
+SCRIPT_LINE = re.compile(rf"\s*(#?)\s*({VID_PREFIX}|{IMG_PREFIX})_(\d+)\s*=(.*)")
+
+
+def split_env(text):
+    """Take the post-gen lines out of .env text: (scripts, remaining text, removed text).
+    A block holding nothing but post-gen lines goes with its comments; in a mixed block only
+    the post-gen lines go. Slots past the limit move to a free one."""
+    found, kept, removed = {}, "", ""
+    for _, group in itertools.groupby(text.splitlines(keepends=True), lambda x: bool(x.strip())):
+        group = list(group)
+        mine = [x for x in group if SCRIPT_LINE.match(x)]
+        mixed = any(re.match(r"\s*#?\s*\w+\s*=", x) for x in group if x not in mine)
+        for x in group:
+            if mine and (x in mine or not mixed):
+                removed += x
+            else:
+                kept += x
+        for x in mine:
+            off, prefix, n, cmd = SCRIPT_LINE.match(x).groups()
+            if not off and cmd.strip().strip("\"'"):
+                found[prefix, int(n)] = cmd.strip()
+    scripts = {}
+    for (prefix, n), cmd in sorted(found.items(),
+                                   key=lambda i: (not 1 <= i[0][1] <= MAX_SCRIPTS, i[0][1])):
+        free = [f"{prefix}_{i}" for i in range(1, MAX_SCRIPTS + 1) if f"{prefix}_{i}" not in scripts]
+        key = f"{prefix}_{n}"
+        if key not in free:
+            if not free:
+                log("warn", f"{key} dropped: {MAX_SCRIPTS} scripts per category. See {CONFIG_BACKUPS.name}/")
+                continue
+            log("warn", f"{key} moved to {free[0]} - reselect it where it was used")
+            key = free[0]
+        # One pair of quotes around the whole line was .env syntax, not part of the command.
+        if re.fullmatch(r"""("[^"]*"|'[^']*')""", cmd):
+            cmd = cmd[1:-1].strip()
+        try:
+            _argv(cmd)
+        except ValueError:                      # a lone quote, which .env used to tolerate
+            cmd = '"' + cmd.strip("\"'") + '"'
+        scripts[key] = cmd
+    return scripts, re.sub(r"(\r?\n)(?:[ \t]*\r?\n){2,}", r"\1\1", kept), removed
+
+
+def ensure_config(path=None, env=None, backups=None):
+    """First run: create config.json from the defaults plus .env's post-gen lines, then take
+    those lines out of .env. They are kept in config_backups/, and .env is only touched once
+    config.json is safely written."""
+    path, env, backups = path or CONFIG, env or ROOT / ".env", backups or CONFIG_BACKUPS
+    if path.exists():
+        return
+    text = env.read_bytes().decode("utf-8") if env.exists() else ""
+    scripts, kept, removed = split_env(text)
+    write_user_config(check_config({"variables": {}, "scripts": scripts}), path)
+    log("sys", f"created {path.name} with {len(scripts)} post-gen scripts from .env")
+    if removed:
+        backups.mkdir(exist_ok=True)
+        stamp = datetime.now(AEST).strftime("%Y%m%d-%H%M%S")
+        (backups / f"env-postgen-lines-{stamp}.txt").write_bytes(removed.encode("utf-8"))
+        tmp = env.with_name(env.name + ".tmp")
+        tmp.write_bytes(kept.encode("utf-8"))
+        os.replace(tmp, env)
+
+
 def page_html():
     """index.html as served. The single substitution is the Enhancor switch: the file on
     disk always reads false, so it stays readable without a server (test_kling.js evals it
@@ -897,7 +1014,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Access-Control-Allow-Origin", "*")
+        # Uploaded media only. On the page itself it would let any site read the session token.
+        if self.path.startswith("/files/"):
+            self.send_header("Access-Control-Allow-Origin", "*")
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -924,6 +1043,10 @@ class Handler(BaseHTTPRequestHandler):
             key, fkey, akey, kkey, qkey = api_key(), fal_key(), ark_key(), kling_key(), qwen_key()
             gkey, bkey, flkey = gemini_key(), bria_key(), bfl_key()
             hint = lambda k: (k[:4] + "..." + k[-4:]) if len(k) > 8 else ""
+            try:
+                variables, cfg_error = read_config()["variables"], ""
+            except (OSError, ValueError) as e:
+                variables, cfg_error = {}, f"{CONFIG.name} unreadable: {e}"
             return self._json(200, {
                 "hasKey": bool(key),
                 "keyHint": hint(key),
@@ -941,8 +1064,10 @@ class Handler(BaseHTTPRequestHandler):
                 "briaKeyHint": hint(bkey),
                 "hasBflKey": bool(flkey),
                 "bflKeyHint": hint(flkey),
-                # Read per request, so editing .env shows up in the drop-downs on the
-                # next poll without restarting the server.
+                # Read per request, so an edit shows up in the drop-downs on the next poll
+                # without restarting the server.
+                "variables": variables,
+                "configError": cfg_error,
                 "postgenVideo": [{"key": x["key"], "label": x["label"]}
                                  for x in postgen_scripts(VID_PREFIX)],
                 "postgenImage": [{"key": x["key"], "label": x["label"]}
@@ -975,6 +1100,9 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as e:
                 log("err", f"{USER_CONFIG.name} unreadable - fix or move it aside: {e}")
                 return self._json(500, {"error": f"{USER_CONFIG.name} unreadable: {e}"})
+
+        if path == "/api/settings":
+            return self._settings()
 
         if path == "/events":
             return self._sse()
@@ -1107,6 +1235,8 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError, TypeError, AttributeError) as e:
                 log("err", f"user config {data.get('op') or 'migration'} failed: {e}")
                 return self._json(500 if isinstance(e, OSError) else 400, {"error": str(e)})
+        if path == "/api/settings":
+            return self._settings(data)
         if path == "/api/call":
             return self._call(data)
         if path == "/api/save":
@@ -1175,11 +1305,33 @@ class Handler(BaseHTTPRequestHandler):
         })
         return self._json(200, res)
 
+    def _settings(self, data=None):
+        """Read config.json, or replace it with data. Its scripts are commands this machine
+        runs, so only the local page may see or change them."""
+        if not self._authed() or not self._local_request():
+            return self._json(403, {"error": "open the page on this computer (or reload it) to "
+                                             "change the configuration"})
+        try:
+            with _cfg_lock:
+                cfg = read_config()             # raises on a corrupt file: never overwrite one
+                if data is not None:
+                    cfg = check_config(data)
+                    write_user_config(cfg, CONFIG)
+            return self._json(200, dict(cfg, maxScripts=MAX_SCRIPTS))
+        except (OSError, ValueError) as e:
+            return self._json(500 if isinstance(e, OSError) else 400, {"error": f"{CONFIG.name}: {e}"})
+
     def _local_request(self):
-        """The local page, as opposed to something that came in over the tunnel. The
-        trycloudflare Host header is what separates them."""
+        """The local page, as opposed to something that came in over the tunnel. A tunnelled
+        caller can forge the Host header, but both tunnels' proxies add X-Forwarded-For. A
+        request made by another website carries that site's Origin."""
+        local = ("127.0.0.1", "localhost", "::1")
+        origin = self.headers.get("Origin")
+        if self.headers.get("X-Forwarded-For") or (
+                origin and urllib.parse.urlsplit(origin).hostname not in local):
+            return False
         host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
-        return host in ("127.0.0.1", "localhost", "::1")
+        return host in local
 
     def _authed(self):
         """True only if the caller carries this process's token - as the X-Local-Token header
@@ -1347,13 +1499,16 @@ def main():
     OUTPUTS.mkdir(exist_ok=True)
     if not (ROOT / ".env").exists():
         (ROOT / ".env").write_text("ENHANCOR_API_KEY=\nFAL_KEY=\nBYTEPLUS_API_KEY=\n"
-            "KLINGAI_API_KEY=\nQWENCLOUD_API_KEY=\n"
-            "POSTVIDGEN_1=\nPOSTVIDGEN_2=\nPOSTVIDGEN_3=\nPOSTIMGGEN_1=\n", encoding="utf-8")
+            "KLINGAI_API_KEY=\nQWENCLOUD_API_KEY=\n", encoding="utf-8")
     try:
         srv = Server(("127.0.0.1", PORT), Handler)
     except OSError as e:
         print(f"\n  port {PORT} is already in use - another console is running.\n  {e}\n")
         return
+    try:
+        ensure_config()
+    except (OSError, ValueError) as e:
+        log("err", f"{CONFIG.name} was not created, .env is unchanged: {e}")
     threading.Thread(target=start_tunnel, daemon=True).start()
     print(f"\n  PIXEL SLINGER  ->  http://127.0.0.1:{PORT}\n")
     print(f"  enhancor key: {'set' if api_key() else 'MISSING - add ENHANCOR_API_KEY to .env'}")

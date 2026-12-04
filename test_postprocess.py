@@ -8,22 +8,18 @@ from unittest.mock import patch
 import server
 
 
-def check_env_parsing():
-    """A POSTVIDGEN_<n>/POSTIMGGEN_<n> line becomes one drop-down entry, labelled by its
-    own filename, numbered by its suffix. Blank lines are not entries, and neither list
-    picks up the other's lines."""
-    real, server.load_env = server.load_env, lambda: {
+def check_script_lists():
+    """Each config.json slot becomes one drop-down entry, labelled by its own filename, and
+    neither category picks up the other's."""
+    cfg = server.check_config({"variables": {}, "scripts": {
         "POSTVIDGEN_2": r'"D:\Tools\deai-skill\gpuvideo.bat"',
-        "POSTVIDGEN_1": r'"C:\scripts\original_rppg\run_rppg.bat" --fast',
+        "POSTVIDGEN_1": r'"C:\scripts\original rppg\run_rppg.bat" --fast',
         "POSTVIDGEN_3": "",
         "POSTIMGGEN_1": r'"D:\Tools\upscale\img.bat"',
-        "FAL_KEY": "not-a-script",
-    }
-    try:
+    }})
+    with patch.object(server, "read_config", return_value=cfg):
         vid = [(s["key"], s["label"]) for s in server.postgen_scripts("POSTVIDGEN")]
         img = [(s["key"], s["label"]) for s in server.postgen_scripts("POSTIMGGEN")]
-    finally:
-        server.load_env = real
     assert vid == [("POSTVIDGEN_1", "run_rppg"), ("POSTVIDGEN_2", "gpuvideo")], vid
     assert img == [("POSTIMGGEN_1", "img")], img
 
@@ -139,7 +135,7 @@ def check_kind_split():
 
 
 def main():
-    check_env_parsing()
+    check_script_lists()
     check_kind_split()
     check_argv()
     check_run_script_streams()
@@ -171,6 +167,11 @@ def check_face_gate():
         existing.write_bytes(b"previous")
         with patch.dict(h.headers, {"Host": "public.example"}):
             assert h._save(data)[0] == 403
+        with patch.dict(h.headers, {"X-Forwarded-For": "203.0.113.9"}):   # forged Host via a tunnel
+            assert h._save(data)[0] == 403
+            assert h._settings({"variables": {}, "scripts": {}})[0] == 403
+        with patch.dict(h.headers, {"Origin": "https://evil.example"}):   # another site in the browser
+            assert h._settings({"variables": {}, "scripts": {}})[0] == 403
         with patch.dict(h.headers, {"X-Local-Token": "wrong"}):
             assert h._save(data)[0] == 403
         for decisions, response in [([True, False], {"rejected": True}),
@@ -183,8 +184,8 @@ def check_face_gate():
                 assert list(directory.glob("*.png")) == [existing]
                 return decisions.pop(0)
 
-            with patch.object(server, "load_env", return_value={
-                    "POSTIMGGEN_1": "other.bat", "POSTIMGGEN_2": "compare_faces.bat"}), \
+            with patch.object(server, "read_config", return_value={"scripts": {
+                    "POSTIMGGEN_1": "other.bat", "POSTIMGGEN_2": "compare_faces.bat"}}), \
                  patch.object(server, "OUTPUTS", directory), \
                  patch.object(server, "download_media", side_effect=lambda url: (url.encode(), "image/png")), \
                  patch.object(server, "compare_faces", side_effect=compare) as gate, \

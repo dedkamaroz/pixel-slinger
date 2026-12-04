@@ -52,7 +52,7 @@ for (const [id, model, sizes, thinking] of models) {
     assert.throws(()=>s.shape({prompt:"x",...bad}), /JSON|array|object/);
 }
 const pro = SERVICES.nbpro;
-assert.deepStrictEqual(pro.fields.map(f=>f[0]), ["prompt","time_of_day","location","expression","image","images","aspectRatio","imageSize",
+assert.deepStrictEqual(pro.fields.map(f=>f[0]), ["prompt","time_of_day","location","expression","wardrobe","image","images","aspectRatio","imageSize",
   "seed"]);
 assert.deepStrictEqual(["aspectRatio","imageSize"].map(n=>spec(pro,n).def),
   ["9:16","2K"]);

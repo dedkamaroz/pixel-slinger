@@ -759,6 +759,7 @@ function jobThumb(job, previewUrl, isVid){
 }
 
 /* ---------- config ---------- */
+let CFG_ERR = "";       // last config.json error reported, so the poll logs it once
 async function refreshConfig(){
   CFG = await (await fetch("/api/config")).json();
   const k = document.getElementById("b-key"), t = document.getElementById("b-tun"),
@@ -784,6 +785,8 @@ async function refreshConfig(){
   br.className = "badge " + (CFG.hasBriaKey ? "ok" : "bad");
   fl.textContent = CFG.hasBflKey ? "BFL KEY "+CFG.bflKeyHint : "BFL KEY MISSING";
   fl.className = "badge " + (CFG.hasBflKey ? "ok" : "bad");
+  if (CFG.configError !== CFG_ERR && (CFG_ERR = CFG.configError)) local("err", CFG_ERR);
+  setPromptVars(CFG.variables || {});
   pgBuild(CFG.postgenVideo || [], CFG.postgenImage || [], CFG.maxPostgen || 3);
   t.textContent = "TUNNEL " + CFG.tunnel.toUpperCase();
   t.className = "badge " + ({up:"ok", starting:"warn", missing:"bad", down:"bad", off:"warn"}[CFG.tunnel] || "");
@@ -894,10 +897,10 @@ async function srcSave(url, abbr, isVid, input){
 
 /* ---------- post-gen scripts ---------- */
 // Two independent rows, three slots each. Each drop-down offers every line of its own kind
-// in .env plus "no script", and the slot number is the order they run in. The "chain" box
+// in config.json plus "no script", and the slot number is the order they run in. The "chain" box
 // decides what they run on: off (default) and every script gets the original saved file,
 // on and each gets what the one before wrote. The picks live in localStorage - this is a
-// setting, not something to choose per job. Adding a script means adding a line to .env:
+// setting, not something to choose per job. Scripts are added on the Configuration tab:
 // the lists here are whatever the server read on its last /api/config.
 const pgVidEl = document.getElementById("postgen-vid");
 const pgImgEl = document.getElementById("postgen-img");
@@ -914,7 +917,7 @@ function pgRow(el, title, list, slots, store, empty){
     sel.innerHTML = `<option value="">- no script -</option>` +
       list.map(x => `<option value="${esc(x.key)}">${esc(x.label)}</option>`).join("");
     const saved = localStorage.getItem(store + i) || "";
-    // A script removed from .env must not keep running from a stale localStorage pick.
+    // A script removed from config.json must not keep running from a stale localStorage pick.
     sel.value = list.some(x => x.key === saved) ? saved : "";
     // A model with a profile shows the profile; editing it there is a draft for Set, not a
     // change to the global picks every other model falls back on.
@@ -937,9 +940,9 @@ function pgBuild(vid, img, max){
   if (sig === pgSig) return;            // rebuilding would drop a selection mid-change
   pgSig = sig;
   pgRow(pgVidEl, "video", vid, max, "postvidgen",
-        "no POSTVIDGEN_n lines in .env");
+        "no video scripts - add them on the Configuration tab");
   pgRow(pgImgEl, "image", img, max, "postimggen",
-        "no POSTIMGGEN_n lines in .env");
+        "no image scripts - add them on the Configuration tab");
   pgApply();
 }
 // Post-gen profiles: one per model id (CUR_SVC), saved in user_config.json. Opening a model
@@ -980,10 +983,10 @@ pgSetBtn.onclick = ()=>{
 // Which row a tab shows: video generators run video scripts, the editors image ones. The
 // gallery holds both kinds of result, so it shows both rows.
 const PG_HINT = {
-  vid: "run on the saved video, in slot order - blank = none. List: POSTVIDGEN_n lines in .env",
+  vid: "run on the saved video, in slot order - blank = none. Edit the list on the Configuration tab",
   img: "run on the saved image, in slot order. compare_faces, if selected, runs first for image-to-image jobs.",
   both: "videos run the video row, images the image row, in slot order - blank = none. "
-      + "Lists: POSTVIDGEN_n / POSTIMGGEN_n lines in .env",
+      + "Edit the lists on the Configuration tab",
 };
 const pgHintEl = document.getElementById("pg-hint");
 let PG_ROW_VID = false;                     // which row a model page's profile is read from
@@ -1315,23 +1318,29 @@ const klingVideos = {
   },
 };
 
-// Prompt-template variables: {{time_of_day}} / {{location}} / {{expression}} placeholders a
-// user drops into a prompt and fills from the selectors below. Shared by Nano Banana Pro,
-// both Seedream models, FLUX.1 Kontext, and every Qwen-Image model - declared here, above
-// the first consumer (the Qwen factory), so the field spread is not in a const's dead zone.
+// Prompt-template variables: {{time_of_day}} / {{location}} / {{expression}} / {{wardrobe}}
+// placeholders a user drops into a prompt and fills from the selectors below. Shared by Nano
+// Banana Pro, both Seedream models, FLUX.1 Kontext, and every Qwen-Image model - declared here,
+// above the first consumer (the Qwen factory), so the field spread is not in a const's dead zone.
+// The values live in config.json; setPromptVars fills these option lists in place, so every
+// model sharing a field sees them. VAR_FIXED is the blank and Random every list starts with.
+const VAR_FIXED = ["", "Random"];
 const PRO_PROMPT_VARIABLES = [
-  ["time_of_day","select","Time of day",{opts:["","morning","day","evening","night"],def:"",rerender:true,
-    hint:"replaces {{time_of_day}} in the prompt template"}],
-  ["location","select","Location",{opts:["","living room","bedroom","kitchen","bathroom","dining room","hallway","backyard","office"],def:"",rerender:true,
-    hint:"replaces {{location}} in the prompt template"}],
-  ["expression","select","Subtle face expression",{opts:["","bored","annoyed","impatient","happy","distracted"],def:"",rerender:true,
-    hint:"replaces {{expression}}; describe it as subtle in your template"}],
-];
+  ["time_of_day","Time of day","replaces {{time_of_day}} in the prompt template"],
+  ["location","Location","replaces {{location}} in the prompt template"],
+  ["expression","Subtle face expression","replaces {{expression}}; describe it as subtle in your template"],
+  ["wardrobe","Wardrobe","replaces {{wardrobe}} in the prompt template"],
+].map(([key,label,hint]) => [key,"select",label,{opts:[...VAR_FIXED],def:"",rerender:true,variable:true,hint}]);
+function setPromptVars(values){
+  PRO_PROMPT_VARIABLES.forEach(([key,,,o]) => o.opts.splice(0, o.opts.length, ...VAR_FIXED, ...(values[key] || [])));
+}
 function proPromptText(b, strict=true){
-  return (b.prompt || "").replace(/{{\s*(time_of_day|location|expression)\s*}}/g, (token,key) => {
+  return (b.prompt || "").replace(/{{\s*(\w+)\s*}}/g, (token,key) => {
     const field = PRO_PROMPT_VARIABLES.find(f => f[0] === key);
+    if (!field) return token;
     const value = b[key];
-    if (!value || !field[3].opts.includes(value)) {
+    // Random is resolved to a real value when the request is queued, so it never gets here.
+    if (!value || !field[3].opts.slice(VAR_FIXED.length).includes(value)) {
       if (strict) throw new Error(`Choose ${field[2].toLowerCase()} for {{${key}}}`);
       return token;
     }
@@ -1890,7 +1899,7 @@ const geminiImage = (model, title, abbr, sizes, levels, search=false, wide=false
     ["generationConfig","json","Advanced generation config (JSON)",{def:"",rows:4,hint:"optional object for every remaining REST generationConfig parameter. Explicit controls above take precedence; support varies by model"}],
     ["requestOptions","json","Advanced request parameters (JSON)",{def:"",rows:4,hint:"optional REST request object: tools, toolConfig, labels, serviceTier, store, continuationToken, etc. Form contents/config take precedence. Unsupported model features return Google errors"}],
   ].filter(([name]) => model !== "gemini-3-pro-image" ||
-    ["prompt","time_of_day","location","expression","image","images","aspectRatio","imageSize","seed"].includes(name)),
+    ["prompt","time_of_day","location","expression","wardrobe","image","images","aspectRatio","imageSize","seed"].includes(name)),
 });
 const geminiImageModels = {
   nb21:geminiImage("gemini-nano-banana-2.1","Nano Banana 2.1 - latest image generation and editing","nb21",["1K","2K","4K"],["MINIMAL","MEDIUM","HIGH"],true,true),
@@ -2637,7 +2646,8 @@ const ALL_GROUPS = [
       ["seedance","Seedance 2"], ["seedance25","Seedance 2.5"], ["minimax","MiniMax H3"],
       ["seedmini","Seed Mini"], ["klingv3","Kling 3 (Enhancor)"] ] },
   // no items = no panel, the switch just latches and renders
-  { label:"GALLERY", code:"CH-04", tag:"", items:[] }
+  { label:"GALLERY", code:"CH-04", tag:"", items:[], page:"gallery" },
+  { label:"CONFIGURATION", code:"CH-05", tag:"", items:[], page:"config" }
 ];
 
 // One test, one place: a service that still carries `base` posts to Enhancor. While
@@ -2701,7 +2711,7 @@ GROUPS.forEach((g, gi)=>{
     item.appendChild(g.panel);
     g.btn.onclick = ()=> setOpen(openGroup === gi ? null : gi);
   } else {
-    g.btn.onclick = ()=>{ setOpen(null); render("gallery"); };
+    g.btn.onclick = ()=>{ setOpen(null); render(g.page); };
   }
   navEl.appendChild(item);
 });
@@ -2749,7 +2759,7 @@ function renderPublisher(pid){
 function render(id){
   // the switch owning the current tab stays armed, so the nav shows what is loaded
   GROUPS.forEach(g=> g.btn.classList.toggle("armed",
-    g.items.length ? g.items.some(([n])=> n === id) : id === "gallery"));
+    g.items.length ? g.items.some(([n])=> n === id) : id === g.page));
   navEl.querySelectorAll(".prow a").forEach(a=> a.classList.toggle("on", a.dataset.id === id));
   // The nav group a tab belongs to decides whether its jobs count as image or video (used for
   // the history row colour). Works for both a plain service id and a publisher id - both sit
@@ -2759,10 +2769,11 @@ function render(id){
   CUR_KIND = g0 && /VIDEO/.test(g0.label) ? "video" : "image";
   CUR_PROVIDER = null;
   GALLERY_OPEN = id === "gallery";
-  // The save-folder and post-gen pickers are unused on the Gallery tab - hide the whole strip
-  // there, keep it on every generation tab where it is set each time.
-  document.getElementById("row-savefolder").style.display = GALLERY_OPEN ? "none" : "";
-  document.getElementById("row-postgen").style.display = GALLERY_OPEN ? "none" : "";
+  // The save-folder and post-gen pickers are unused on the Gallery and Configuration tabs - hide
+  // the whole strip there, keep it on every generation tab where it is set each time.
+  const strip = GALLERY_OPEN || id === "config" ? "none" : "";
+  document.getElementById("row-savefolder").style.display = strip;
+  document.getElementById("row-postgen").style.display = strip;
   pgShow(id);
   CUR_SVC = null; pgApply();
   pane.innerHTML = "";
@@ -2771,6 +2782,7 @@ function render(id){
   if (PUBLISHERS[id]) renderPublisher(id);
   else if (SERVICES[id]) renderService(id);
   else if (id==="gallery") renderGallery();
+  else if (id==="config") renderConfig();
 }
 
 /* ---------- drop zone ---------- */
@@ -3232,7 +3244,7 @@ function renderService(id, state){
         if (svc.promptText) {
           t.setAttribute("aria-label", "Prompt template");
           const hint = document.createElement("small");
-          hint.textContent = "Use {{time_of_day}}, {{location}}, {{expression}}. Use the selectors below to choose their values.";
+          hint.textContent = "Use {{time_of_day}}, {{location}}, {{expression}}, {{wardrobe}}. Use the selectors below to choose their values.";
           row.querySelector(".lbl").appendChild(hint);
         }
         const cnt = document.createElement("span"); cnt.className = "pcount";
@@ -3457,6 +3469,13 @@ function renderService(id, state){
   };
   send.onclick = async ()=>{
     const form = structuredClone(state), video = CUR_KIND === "video";
+    // One draw per click, on the copy: a retry repeats the same request, the form keeps Random.
+    svc.fields.forEach(([n,,label,o])=>{
+      if (!o.variable || form[n] !== "Random") return;
+      const pool = o.opts.slice(2);      // past the blank and Random itself
+      form[n] = pool[Math.floor(Math.random() * pool.length)];
+      if (form[n]) local("sys", `random ${label.toLowerCase()}: ${form[n]}`);
+    });
     const scripts = video ? [] : postGen(false);
     const gate = scripts.length && (CFG.postgenImage || []).find(x =>
       x.label.toLowerCase() === "compare_faces" && scripts.includes(x.key));
@@ -3467,7 +3486,11 @@ function renderService(id, state){
                                            chain:pgChain(false), dir:outDir()});
       else local("warn", "compare_faces skipped: generation has no source image");
     }
-    try { await doSubmit(run); }
+    try {
+      // Settled once: a retry repeats this text even if the configuration changes meanwhile.
+      if (svc.promptText) form.prompt = svc.promptText(form);
+      await doSubmit(run);
+    }
     catch(e){
       status.className = "note bad"; status.textContent = "generation workflow failed";
       local("err", e.message); renderJobsUI();
@@ -4020,6 +4043,49 @@ function renderHistory(){
   });
 }
 
+/* ---------- configuration ---------- */
+// Edits config.json: the prompt-variable values and the post-gen commands. Read fresh each time
+// the tab opens and saved as a whole; the server validates it.
+async function renderConfig(){
+  const box = document.createElement("div");
+  pane.appendChild(box);
+  let cfg;
+  try {
+    const r = await fetch("/api/settings", {headers:{"X-Local-Token":LOCAL_TOKEN}});
+    cfg = await r.json();
+    if (!r.ok) throw new Error(cfg.error || `HTTP ${r.status}`);
+  } catch(e){ box.innerHTML = `<div class="note bad">${esc(e.message)}</div>`; return; }
+  const field = (key, label, hint, control)=>
+    `<div class="row"><div class="lbl">${label}<small>${hint}</small></div><div>${control(`data-key="${key}" aria-label="${label}"`)}</div></div>`;
+  const scripts = (title, prefix)=> `<div class="category">${title}s</div><div class="grid one">` +
+    Array.from({length:cfg.maxScripts}, (_,i)=> field(`${prefix}_${i+1}`, `${title} ${i+1}`, "",
+      at => `<input type="text" class="cfg-script" ${at}>`)).join("") + `</div>`;
+  box.innerHTML =
+    `<div class="category">Prompt variables</div><div class="grid">` +
+    PRO_PROMPT_VARIABLES.map(([key,,label])=> field(key, label, `{{${key}}} - one value per line`,
+      at => `<textarea rows="8" class="cfg-var" ${at}></textarea>`)).join("") +
+    `</div>
+     <p class="note">Post-gen scripts: enter the full path to the script, plus any arguments. The saved file's path is
+       added at the end, or put in place of {}. Post-gen profiles remember the slot number, not the script.</p>` +
+    scripts("Video script", "POSTVIDGEN") + scripts("Image script", "POSTIMGGEN") +
+    `<div class="actions"><button type="button">Save configuration</button><span class="note" aria-live="polite"></span></div>`;
+  // Set as properties, not markup: the commands contain quotes.
+  box.querySelectorAll(".cfg-var").forEach(el => el.value = (cfg.variables[el.dataset.key] || []).join("\n"));
+  box.querySelectorAll(".cfg-script").forEach(el => el.value = cfg.scripts[el.dataset.key] || "");
+  const btn = box.querySelector("button"), status = box.querySelector(".actions .note");
+  btn.onclick = async ()=>{
+    const read = (cls, val)=> Object.fromEntries([...box.querySelectorAll(cls)].map(el => [el.dataset.key, val(el.value)]));
+    btn.disabled = true; status.className = "note"; status.textContent = "saving...";
+    try {
+      const r = await post("/api/settings", {variables: read(".cfg-var", v => v.split("\n")), scripts: read(".cfg-script", v => v)});
+      if (r.error) throw new Error(r.error);
+      status.textContent = "saved to config.json";
+      await refreshConfig();
+    } catch(e){ status.className = "note bad"; status.textContent = "not saved: " + e.message; }
+    btn.disabled = false;
+  };
+}
+
 // A finished result at full size. Click anywhere to dismiss.
 function lightbox(url, isVid){
   const ov = document.createElement("div"); ov.className = "lightbox";
@@ -4039,6 +4105,8 @@ function lightbox(url, isVid){
   }
   try { await loadUserConfig(); }
   catch(e){ local("err", "user_config.json did not load: " + e.message + " - saved prompts and post-gen profiles are unavailable"); }
+  try { await refreshConfig(); }       // the variable drop-downs are filled from it
+  catch(e){ local("err", "configuration did not load: " + e.message); }
   render(GROUPS[0].items[0][0]);
   local("sys","console ready - requests and responses appear here as they happen");
 })();
