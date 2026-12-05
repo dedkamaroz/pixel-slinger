@@ -35,7 +35,13 @@ DisableWelcomePage=no
 ; One known folder, owned by the app: the uninstaller only ever deletes what it put there.
 DisableDirPage=yes
 DisableProgramGroupPage=yes
-WizardStyle=modern
+; Dark, on the app's own background colour, with its name in its own font and colours.
+WizardStyle=modern dark includetitlebar
+WizardBackColor=#101315
+WizardImageFile=images\wizard-100.png,images\wizard-200.png
+WizardImageBackColor=#101315
+WizardSmallImageFile=images\small-100.png,images\small-200.png
+WizardSmallImageBackColor=#101315
 WizardSizePercent=120
 ArchiveExtraction=full
 ArchitecturesAllowed=x64compatible
@@ -164,6 +170,7 @@ begin
   ShowKeys.Caption := 'Show keys';
   ShowKeys.Top := Top + ScaleY(2);
   ShowKeys.Width := ScaleX(200);
+  ShowKeys.Height := ScaleY(22);
   ShowKeys.OnClick := @ShowKeysClick;
 end;
 
