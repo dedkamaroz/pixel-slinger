@@ -792,7 +792,8 @@ def _upload_public_image_or_media(path, mime, label):
             raise
     if mime.startswith("image/") and freeimage_key():
         return _upload_freeimage(path, mime)
-    need = "FAL_KEY or FREEIMAGE_API_KEY" if mime.startswith("image/") else "FAL_KEY"
+    need = ("FAL_KEY or FREEIMAGE_API_KEY (free key: https://freeimage.host/api)"
+            if mime.startswith("image/") else "FAL_KEY")
     raise ValueError(
         f"{label} require a public URL in Direct mode. Add {need} to .env, "
         f"or switch Upload mode to Tunnel on the Configuration tab."

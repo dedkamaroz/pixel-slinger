@@ -344,6 +344,7 @@
             text-transform: none; color: var(--hot); }
   .actions { display: flex; gap: 8px; padding: 12px 0 4px; flex-wrap: wrap; align-items: center; }
   .note { font-size: 12.5px; color: var(--muted); letter-spacing: .1em; }
+  .note a { color: var(--blue); text-underline-offset: 2px; }
   .note.warn { color: var(--warning); }
   .note.bad { color: var(--armed); }
 
@@ -3577,7 +3578,7 @@ async function renderConfig(){
     Array.from({length:cfg.maxScripts}, (_,i)=> field(`${prefix}_${i+1}`, `${title} ${i+1}`, "",
       at => `<input type="text" class="cfg-script" ${at}>`)).join("") + `</div>`;
   const modeHint = m => m === "direct"
-    ? "No cloudflared or public tunnel. Images send inline, Qwen/Wan uses DashScope OSS, and fal or URL-only media uses fal CDN (FAL_KEY) or freeimage.host (FREEIMAGE_API_KEY)."
+    ? `No cloudflared or public tunnel. Images send inline, Qwen/Wan uses DashScope OSS, and fal or URL-only media uses fal CDN (FAL_KEY) or <a href="https://freeimage.host/api" target="_blank" rel="noopener">freeimage.host</a> (FREEIMAGE_API_KEY).`
     : "Hosts uploads/ over a cloudflared quick tunnel, or reverse SSH when TUNNEL_SSH_HOST is set in .env.";
   box.innerHTML =
     `<div class="category">File uploads</div><div class="grid one">` +
@@ -3595,8 +3596,8 @@ async function renderConfig(){
   // Set as properties, not markup: the commands contain quotes.
   const modeEl = box.querySelector(".cfg-mode"), modeNote = box.querySelector(".cfg-mode-note");
   modeEl.value = cfg.uploadMode === "direct" ? "direct" : "tunnel";
-  modeNote.textContent = modeHint(modeEl.value);
-  modeEl.onchange = () => { modeNote.textContent = modeHint(modeEl.value); };
+  modeNote.innerHTML = modeHint(modeEl.value);
+  modeEl.onchange = () => { modeNote.innerHTML = modeHint(modeEl.value); };
   box.querySelectorAll(".cfg-var").forEach(el => el.value = (cfg.variables[el.dataset.key] || []).join("\n"));
   box.querySelectorAll(".cfg-script").forEach(el => el.value = cfg.scripts[el.dataset.key] || "");
   const btn = box.querySelector("button"), status = box.querySelector(".actions .note");
