@@ -640,7 +640,7 @@ async function uploadFile(file){
   const r = await (await fetch("/api/upload?name="+encodeURIComponent(file.name),
                                { method:"POST", body:file })).json();
   if (r.error){ local("err","upload failed: "+r.error); return null; }
-  if (!r.reachable) local("warn","tunnel is down - the provider cannot fetch this URL. Start cloudflared, then restart the server.");
+  if (!r.reachable) local("warn","tunnel is down - the provider cannot fetch this URL. Switch Upload mode to Direct on the Configuration tab, or start cloudflared and restart.");
   return r;
 }
 
@@ -833,8 +833,9 @@ async function refreshConfig(){
   if (CFG.configError !== CFG_ERR && (CFG_ERR = CFG.configError)) local("err", CFG_ERR);
   setPromptVars(CFG.variables || {});
   pgBuild(CFG.postgenVideo || [], CFG.postgenImage || [], CFG.maxPostgen || 3);
-  t.textContent = "TUNNEL " + CFG.tunnel.toUpperCase();
-  t.className = "badge " + ({up:"ok", starting:"warn", missing:"bad", down:"bad", off:"warn"}[CFG.tunnel] || "");
+  const direct = CFG.uploadMode === "direct" || CFG.tunnel === "direct";
+  t.textContent = direct ? "UPLOAD DIRECT" : "TUNNEL " + CFG.tunnel.toUpperCase();
+  t.className = "badge " + (direct ? "ok" : ({up:"ok", starting:"warn", missing:"bad", down:"bad", off:"warn"}[CFG.tunnel] || ""));
   pgReconcile(CFG.pgLive);
   // refreshConfig owns each key badge's text and base colour; re-overlay any live job tint
   // it just cleared off.
@@ -3575,7 +3576,14 @@ async function renderConfig(){
   const scripts = (title, prefix)=> `<div class="category">${title}s</div><div class="grid one">` +
     Array.from({length:cfg.maxScripts}, (_,i)=> field(`${prefix}_${i+1}`, `${title} ${i+1}`, "",
       at => `<input type="text" class="cfg-script" ${at}>`)).join("") + `</div>`;
+  const modeHint = m => m === "direct"
+    ? "No cloudflared or public tunnel. Images send inline, Qwen/Wan uses DashScope OSS, and fal or URL-only media uses fal CDN (FAL_KEY) or freeimage.host (FREEIMAGE_API_KEY)."
+    : "Hosts uploads/ over a cloudflared quick tunnel, or reverse SSH when TUNNEL_SSH_HOST is set in .env.";
   box.innerHTML =
+    `<div class="category">File uploads</div><div class="grid one">` +
+    field("uploadMode", "Upload mode", "takes effect immediately on save",
+      at => `<select class="cfg-mode" ${at}><option value="tunnel">Tunnel (cloudflared / SSH)</option><option value="direct">Direct (no tunnel, provider-native)</option></select>`) +
+    `</div><p class="note cfg-mode-note"></p>` +
     `<div class="category">Prompt variables</div><div class="grid">` +
     PRO_PROMPT_VARIABLES.map(([key,,label])=> field(key, label, `{{${key}}} - one value per line`,
       at => `<textarea rows="8" class="cfg-var" ${at}></textarea>`)).join("") +
@@ -3585,6 +3593,10 @@ async function renderConfig(){
     scripts("Video script", "POSTVIDGEN") + scripts("Image script", "POSTIMGGEN") +
     `<div class="actions"><button type="button">Save configuration</button><span class="note" aria-live="polite"></span></div>`;
   // Set as properties, not markup: the commands contain quotes.
+  const modeEl = box.querySelector(".cfg-mode"), modeNote = box.querySelector(".cfg-mode-note");
+  modeEl.value = cfg.uploadMode === "direct" ? "direct" : "tunnel";
+  modeNote.textContent = modeHint(modeEl.value);
+  modeEl.onchange = () => { modeNote.textContent = modeHint(modeEl.value); };
   box.querySelectorAll(".cfg-var").forEach(el => el.value = (cfg.variables[el.dataset.key] || []).join("\n"));
   box.querySelectorAll(".cfg-script").forEach(el => el.value = cfg.scripts[el.dataset.key] || "");
   const btn = box.querySelector("button"), status = box.querySelector(".actions .note");
@@ -3592,7 +3604,11 @@ async function renderConfig(){
     const read = (cls, val)=> Object.fromEntries([...box.querySelectorAll(cls)].map(el => [el.dataset.key, val(el.value)]));
     btn.disabled = true; status.className = "note"; status.textContent = "saving...";
     try {
-      const r = await post("/api/settings", {variables: read(".cfg-var", v => v.split("\n")), scripts: read(".cfg-script", v => v)});
+      const r = await post("/api/settings", {
+        uploadMode: modeEl.value,
+        variables: read(".cfg-var", v => v.split("\n")),
+        scripts: read(".cfg-script", v => v),
+      });
       if (r.error) throw new Error(r.error);
       status.textContent = "saved to config.json";
       await refreshConfig();

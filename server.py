@@ -60,6 +60,7 @@ _clients = []
 _clients_lock = threading.Lock()
 _tunnel_proc = None
 _tunnel_stop = threading.Event()
+_tunnel_lock = threading.Lock()
 
 
 def stop_tunnel():
@@ -132,6 +133,10 @@ def bria_key():
 
 def bfl_key():
     return load_env().get("BFL_API_KEY", "").strip()
+
+
+def freeimage_key():
+    return load_env().get("FREEIMAGE_API_KEY", "").strip()
 
 
 # fal's queue also answers on fal.run for the sync path; both take the same header.
@@ -269,10 +274,28 @@ TUNNEL_KNOWN_HOSTS = str(ROOT / ".ssh_known_hosts")
 
 def start_tunnel():
     """Open the public tunnel: reverse SSH to the VPS when configured, else cloudflared."""
+    _tunnel_stop.clear()
     if TUNNEL_SSH_HOST:
         start_ssh_tunnel()
     else:
         start_cloudflared()
+
+
+def apply_upload_mode(mode):
+    """Switch live between 'direct' (no tunnel) and 'tunnel' (cloudflared / SSH)."""
+    with _tunnel_lock:
+        if mode == "direct":
+            stop_tunnel()
+            PIDFILE.write_text(json.dumps({"server": os.getpid()}))
+            STATE["public_base"] = ""
+            STATE["tunnel"] = "direct"
+            log("sys", "upload mode: direct (no tunnel)")
+        else:
+            if STATE["tunnel"] in ("up", "starting"):
+                return
+            STATE["public_base"] = ""
+            STATE["tunnel"] = "starting"
+            threading.Thread(target=start_tunnel, daemon=True).start()
 
 
 def start_ssh_tunnel():
@@ -364,8 +387,9 @@ def start_cloudflared():
         seen = {}
         for line in proc.stdout:
             tunnel_line(line, seen)
-        STATE["tunnel"] = "down"
-        log("warn", "cloudflared exited")
+        if _tunnel_proc is proc and not _tunnel_stop.is_set():
+            STATE["tunnel"] = "down"
+            log("warn", "cloudflared exited")
 
     threading.Thread(target=reader, daemon=True).start()
 
@@ -408,6 +432,22 @@ def retarget_files(body):
         lambda m: f"{public_base()}/files/", json.dumps(body)))
 
 
+def local_upload_file(url):
+    """If url points at one of our local uploads/ files, return its Path; else None."""
+    if not isinstance(url, str) or not url.startswith(("http://", "https://")):
+        return None
+    try:
+        p = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    name = os.path.basename(p.path)
+    if p.path.startswith("/files/") and name:
+        path = UPLOADS / name
+        if path.is_file():
+            return path
+    return None
+
+
 def local_files_url(url):
     """Rewrite one of our own /files/ URLs to loopback. The page holds the public tunnel URL
     for a dropped file (that is what providers must fetch), but when *we* read it back - Gemini
@@ -419,14 +459,359 @@ def local_files_url(url):
     /files/ paths too (fal.media is https://v3.fal.media/files/<slug>/<name>), so matching the
     path alone redirected every fal result to a loopback file that was never there and 404'd the
     save. The upload basename is uuid/token-prefixed, so a real provider file cannot collide."""
-    try:
-        p = urllib.parse.urlsplit(url)
-    except ValueError:
-        return url
-    name = os.path.basename(p.path)
-    if p.path.startswith("/files/") and name and (UPLOADS / name).is_file():
-        return f"http://127.0.0.1:{PORT}/files/{name}"
+    path = local_upload_file(url)
+    if path is not None:
+        return f"http://127.0.0.1:{PORT}/files/{path.name}"
     return url
+
+
+# --- direct upload mode: provider-native media transport (no tunnel) ----------
+# Replaces local /files/<name> URLs in outbound /api/call bodies with whatever each provider
+# accepts natively: inline base64 / data: URIs, DashScope temporary OSS (oss://), fal CDN v3
+# (v3.fal.media), or optional freeimage.host fallback for URL-only image endpoints.
+
+FAL_CDN_TOKEN_URL = "https://rest.alpha.fal.ai/storage/auth/token?storage_type=fal-cdn-v3"
+FAL_MULTIPART_THRESHOLD = 100 * 1024 * 1024
+FAL_MULTIPART_CHUNK = 10 * 1024 * 1024
+FREEIMAGE_UPLOAD_URL = "https://freeimage.host/api/1/upload"
+QWEN_INLINE_MAX = 10 * 1024 * 1024
+DIRECT_CACHE_TTL = 1800
+
+_fal_token_lock = threading.Lock()
+_fal_token = {"key": "", "token": "", "token_type": "", "base_url": "", "expires": 0.0}
+_direct_cache_lock = threading.Lock()
+_direct_cache = {}  # (slot, fname, size, mtime_ns) -> (resolved_url, expires_ts)
+
+
+def _sniff_mime(path, head=b""):
+    """MIME type from filename, falling back to magic bytes for common media types."""
+    mime = mimetypes.guess_type(path.name)[0]
+    if mime:
+        return mime
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if len(head) >= 12 and head[4:8] == b"ftyp":
+        return "video/mp4"
+    return "application/octet-stream"
+
+
+def _cache_get(slot, path):
+    st = path.stat()
+    ckey = (slot, path.name, st.st_size, st.st_mtime_ns)
+    with _direct_cache_lock:
+        hit = _direct_cache.get(ckey)
+        if hit and hit[1] > time.time():
+            return hit[0]
+    return None
+
+
+def _cache_put(slot, path, value):
+    st = path.stat()
+    ckey = (slot, path.name, st.st_size, st.st_mtime_ns)
+    with _direct_cache_lock:
+        if len(_direct_cache) >= 256:
+            now = time.time()
+            for k in [k for k, v in _direct_cache.items() if v[1] <= now]:
+                del _direct_cache[k]
+            if len(_direct_cache) >= 256:
+                _direct_cache.clear()
+        _direct_cache[ckey] = (value, time.time() + DIRECT_CACHE_TTL)
+    return value
+
+
+def _data_uri(path, mime):
+    raw = path.read_bytes()
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _raw_b64(path):
+    return base64.b64encode(path.read_bytes()).decode("ascii")
+
+
+def _fal_cdn_token(key, force=False):
+    """Fetch or return a cached fal CDN v3 upload token."""
+    with _fal_token_lock:
+        if (not force and _fal_token["key"] == key and _fal_token["token"]
+                and _fal_token["expires"] > time.time() + 60):
+            return dict(_fal_token)
+    req = urllib.request.Request(
+        FAL_CDN_TOKEN_URL, data=b"{}", method="POST",
+        headers={"Authorization": f"Key {key}", "Accept": "application/json",
+                 "Content-Type": "application/json", "User-Agent": "pixel-slinger"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        detail = redact(e.read().decode("utf-8", "replace")[:300], key)
+        raise ValueError(f"fal CDN auth failed (HTTP {e.code}): {detail}") from e
+    except Exception as e:
+        raise ValueError(f"fal CDN auth failed: {redact(str(e), key)}") from e
+    token = data.get("token", "")
+    base_url = (data.get("base_url") or "https://v3.fal.media").rstrip("/")
+    token_type = data.get("token_type") or "Bearer"
+    if not token:
+        raise ValueError("fal CDN auth returned no token")
+    exp_raw = str(data.get("expires_at") or "")
+    try:
+        exp = datetime.fromisoformat(exp_raw.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        exp = time.time() + 300
+    info = {"key": key, "token": token, "token_type": token_type, "base_url": base_url, "expires": exp}
+    with _fal_token_lock:
+        _fal_token.update(info)
+    return info
+
+
+def _upload_fal_cdn(path, mime):
+    """Upload a local file to fal's CDN v3 using FAL_KEY. Stdlib only; supports multipart >100 MB."""
+    key = fal_key()
+    if not key:
+        raise ValueError("FAL_KEY missing from .env")
+    cached = _cache_get("fal", path)
+    if cached:
+        return cached
+    raw = path.read_bytes()
+    for attempt in range(2):
+        tok = _fal_cdn_token(key, force=(attempt > 0))
+        auth = f"{tok['token_type']} {tok['token']}"
+        try:
+            if len(raw) > FAL_MULTIPART_THRESHOLD:
+                init_req = urllib.request.Request(
+                    f"{tok['base_url']}/files/upload/multipart", data=b"", method="POST",
+                    headers={"Authorization": auth, "Accept": "application/json",
+                             "Content-Type": mime, "X-Fal-File-Name": path.name,
+                             "User-Agent": "pixel-slinger"},
+                )
+                with urllib.request.urlopen(init_req, timeout=60) as r:
+                    init = json.loads(r.read().decode("utf-8", "replace"))
+                access_url = init["access_url"]
+                upload_id = init["uploadId"]
+                parts = []
+                for idx, off in enumerate(range(0, len(raw), FAL_MULTIPART_CHUNK), 1):
+                    chunk = raw[off:off + FAL_MULTIPART_CHUNK]
+                    preq = urllib.request.Request(
+                        f"{access_url}/multipart/{upload_id}/{idx}", data=chunk, method="PUT",
+                        headers={"Authorization": auth, "Content-Type": mime,
+                                 "Accept-Encoding": "identity", "User-Agent": "pixel-slinger"},
+                    )
+                    with urllib.request.urlopen(preq, timeout=180) as pr:
+                        parts.append({"partNumber": idx, "etag": pr.headers.get("etag", "")})
+                creq = urllib.request.Request(
+                    f"{access_url}/multipart/{upload_id}/complete",
+                    data=json.dumps({"parts": parts}).encode(), method="POST",
+                    headers={"Authorization": auth, "Content-Type": "application/json",
+                             "User-Agent": "pixel-slinger"},
+                )
+                with urllib.request.urlopen(creq, timeout=60) as cr:
+                    cr.read()
+                url = access_url
+            else:
+                req = urllib.request.Request(
+                    f"{tok['base_url']}/files/upload", data=raw, method="POST",
+                    headers={"Authorization": auth, "Accept": "application/json",
+                             "Content-Type": mime, "X-Fal-File-Name": path.name,
+                             "User-Agent": "pixel-slinger"},
+                )
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    res = json.loads(r.read().decode("utf-8", "replace"))
+                url = res.get("access_url", "")
+            if not url:
+                raise ValueError("fal CDN upload returned no access_url")
+            log("sys", f"uploaded {path.name} -> fal CDN")
+            return _cache_put("fal", path, url)
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and attempt == 0:
+                continue
+            detail = redact(redact(e.read().decode("utf-8", "replace")[:300], key), tok["token"])
+            raise ValueError(f"fal CDN upload failed (HTTP {e.code}): {detail}") from e
+        except Exception as e:
+            msg = redact(redact(str(e), key), tok["token"])
+            raise ValueError(f"fal CDN upload failed: {msg}") from e
+
+
+def _multipart_body(fields, file_field, filename, mime, raw):
+    """Build a multipart/form-data body using stdlib only. File part goes last (OSS requires it)."""
+    boundary = f"----PixelSlinger{uuid.uuid4().hex}"
+    chunks = []
+    for k, v in fields:
+        chunks.append(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n".encode())
+    safe_name = filename.replace('"', "_").replace("\r", "").replace("\n", "")
+    chunks.append(
+        f"--{boundary}\r\nContent-Disposition: form-data; name=\"{file_field}\"; "
+        f"filename=\"{safe_name}\"\r\nContent-Type: {mime}\r\n\r\n".encode()
+    )
+    chunks.append(raw)
+    chunks.append(f"\r\n--{boundary}--\r\n".encode())
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _upload_dashscope_oss(path, mime, model):
+    """Upload a local image or video to DashScope's temporary OSS storage (48h TTL)."""
+    key = qwen_key()
+    if not key:
+        raise ValueError("QWENCLOUD_API_KEY missing from .env")
+    model = str(model or "").strip()
+    if not model:
+        raise ValueError("QwenCloud OSS upload requires a model name in the request body")
+    cached = _cache_get(("oss", model), path)
+    if cached:
+        return cached
+    pol_url = f"https://{QWEN_HOST}/api/v1/uploads?action=getPolicy&model={urllib.parse.quote(model)}"
+    req = urllib.request.Request(pol_url, headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            pol = (json.loads(r.read().decode("utf-8", "replace")) or {}).get("data") or {}
+    except urllib.error.HTTPError as e:
+        detail = redact(e.read().decode("utf-8", "replace")[:300], key)
+        raise ValueError(f"QwenCloud upload policy failed (HTTP {e.code}): {detail}") from e
+    except Exception as e:
+        raise ValueError(f"QwenCloud upload policy failed: {redact(str(e), key)}") from e
+    host, up_dir = pol.get("upload_host", ""), pol.get("upload_dir", "")
+    if not host or not up_dir:
+        raise ValueError("QwenCloud upload policy missing upload_host or upload_dir")
+    sig = str(pol.get("signature", ""))
+    unique = f"{uuid.uuid4().hex[:8]}_{path.name}"
+    obj_key = f"{str(up_dir).rstrip('/')}/{unique}"
+    fields = [
+        ("OSSAccessKeyId", str(pol.get("oss_access_key_id", ""))),
+        ("Signature", sig),
+        ("policy", str(pol.get("policy", ""))),
+        ("x-oss-object-acl", str(pol.get("x_oss_object_acl", "private"))),
+        ("x-oss-forbid-overwrite", str(pol.get("x_oss_forbid_overwrite", "true")).lower()),
+        ("key", obj_key),
+        ("success_action_status", "200"),
+    ]
+    body, ctype = _multipart_body(fields, "file", unique, mime, path.read_bytes())
+    up_req = urllib.request.Request(host, data=body, method="POST",
+                                    headers={"Content-Type": ctype})
+    try:
+        with urllib.request.urlopen(up_req, timeout=180) as r:
+            r.read()
+    except urllib.error.HTTPError as e:
+        detail = redact(redact(e.read().decode("utf-8", "replace")[:300], key), sig)
+        raise ValueError(f"QwenCloud OSS upload failed (HTTP {e.code}): {detail}") from e
+    except Exception as e:
+        raise ValueError(f"QwenCloud OSS upload failed: {redact(redact(str(e), key), sig)}") from e
+    oss_url = f"oss://{obj_key}"
+    log("sys", f"uploaded {path.name} -> DashScope OSS")
+    return _cache_put(("oss", model), path, oss_url)
+
+
+def _upload_freeimage(path, mime):
+    """Upload a local image to freeimage.host using FREEIMAGE_API_KEY (images only)."""
+    key = freeimage_key()
+    if not key:
+        raise ValueError("FREEIMAGE_API_KEY missing from .env")
+    if not mime.startswith("image/"):
+        raise ValueError("freeimage.host supports images only")
+    cached = _cache_get("freeimage", path)
+    if cached:
+        return cached
+    form = urllib.parse.urlencode({
+        "key": key,
+        "action": "upload",
+        "source": _raw_b64(path),
+        "format": "json",
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        FREEIMAGE_UPLOAD_URL, data=form, method="POST",
+        headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "pixel-slinger"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            res = json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        detail = redact(e.read().decode("utf-8", "replace")[:300], key)
+        raise ValueError(f"freeimage.host upload failed (HTTP {e.code}): {detail}") from e
+    except Exception as e:
+        raise ValueError(f"freeimage.host upload failed: {redact(str(e), key)}") from e
+    url = ((res.get("image") or {}).get("url") or "").strip() if isinstance(res, dict) else ""
+    if not url or res.get("status_code") != 200:
+        detail = redact(str(res.get("status_txt") or res.get("error") or res)[:300], key)
+        raise ValueError(f"freeimage.host upload failed: {detail}")
+    log("sys", f"uploaded {path.name} -> freeimage.host")
+    return _cache_put("freeimage", path, url)
+
+
+def _upload_public_image_or_media(path, mime, label):
+    """Host a local file on fal CDN (if FAL_KEY is set), falling back to freeimage.host for images."""
+    if fal_key():
+        try:
+            return _upload_fal_cdn(path, mime)
+        except ValueError as e:
+            if mime.startswith("image/") and freeimage_key():
+                log("warn", f"fal CDN failed ({e}) - falling back to freeimage.host")
+                return _upload_freeimage(path, mime)
+            raise
+    if mime.startswith("image/") and freeimage_key():
+        return _upload_freeimage(path, mime)
+    need = "FAL_KEY or FREEIMAGE_API_KEY" if mime.startswith("image/") else "FAL_KEY"
+    raise ValueError(
+        f"{label} require a public URL in Direct mode. Add {need} to .env, "
+        f"or switch Upload mode to Tunnel on the Configuration tab."
+    )
+
+
+def prepare_call_media(url, body, extra_headers=None):
+    """Prepare outbound body and headers for local /files/ URLs.
+    In Tunnel mode, re-point stale tunnel hostnames via retarget_files().
+    In Direct mode, resolve each local upload using the target provider's native transport."""
+    headers = dict(extra_headers or {})
+    if body is None:
+        return body, headers
+    if upload_mode() != "direct":
+        return retarget_files(body), headers
+    # If the host is unknown or its API key is missing, skip media uploads and let call_api report it.
+    if not auth_for(url)[1]:
+        return body, headers
+
+    qwen_video = is_qwen(url) and "/video-synthesis" in urllib.parse.urlsplit(url).path
+    bria_v1 = is_bria(url) and urllib.parse.urlsplit(url).path.startswith("/v1/")
+    model = body.get("model", "") if isinstance(body, dict) else ""
+
+    def resolve_file(path):
+        with open(path, "rb") as f:
+            head = f.read(16)
+        mime = _sniff_mime(path, head)
+        is_img = mime.startswith("image/")
+        if is_gemini(url):
+            return None  # Gemini prep inlines base64 in index.html already
+        if is_kling(url):
+            return _data_uri(path, mime) if is_img else _upload_public_image_or_media(path, mime, "Kling video/audio inputs")
+        if is_ark(url):
+            return _data_uri(path, mime) if is_img else _upload_public_image_or_media(path, mime, "BytePlus video/audio inputs")
+        if is_qwen(url):
+            if is_img and not qwen_video and path.stat().st_size <= QWEN_INLINE_MAX:
+                return _data_uri(path, mime)
+            headers["X-DashScope-OssResourceResolve"] = "enable"
+            return _upload_dashscope_oss(path, mime, model)
+        if is_fal(url):
+            return _upload_public_image_or_media(path, mime, "fal.ai inputs")
+        if is_bfl(url):
+            return _raw_b64(path)
+        if is_bria(url):
+            return _upload_public_image_or_media(path, mime, "Bria v1 inputs") if bria_v1 else _raw_b64(path)
+        return None
+
+    def walk(node):
+        if isinstance(node, dict):
+            return {k: walk(v) for k, v in node.items()}
+        if isinstance(node, list):
+            return [walk(v) for v in node]
+        if isinstance(node, str):
+            path = local_upload_file(node)
+            if path is not None:
+                replaced = resolve_file(path)
+                if replaced is not None:
+                    return replaced
+        return node
+
+    return walk(body), headers
 
 
 # --- outbound API call --------------------------------------------------------
@@ -883,6 +1268,8 @@ def migrate_browser_prompts(origin, items, path=None, backups=None):
 # creates it on the first run, taking over the POSTVIDGEN_n / POSTIMGGEN_n lines that used
 # to live in .env. Like user_config.json, a file that will not parse is never overwritten.
 CONFIG = ROOT / "config.json"
+UPLOAD_MODES = ("tunnel", "direct")
+DEFAULT_UPLOAD_MODE = "tunnel"
 DEFAULT_VARIABLES = {
     "time_of_day": ["morning", "day", "evening", "night"],
     "location": ["living room", "bedroom", "kitchen", "bathroom", "dining room", "hallway",
@@ -898,6 +1285,9 @@ def check_config(cfg):
     if not (isinstance(cfg, dict) and isinstance(cfg.get("variables"), dict)
             and isinstance(cfg.get("scripts"), dict)):
         raise ValueError("expected 'variables' and 'scripts' objects")
+    mode = cfg.get("uploadMode", DEFAULT_UPLOAD_MODE)
+    if not isinstance(mode, str) or mode not in UPLOAD_MODES:
+        raise ValueError(f"uploadMode must be one of {list(UPLOAD_MODES)}")
     variables, scripts = {}, {}
     for name, default in DEFAULT_VARIABLES.items():
         vals = cfg["variables"].get(name, default)
@@ -924,7 +1314,7 @@ def check_config(cfg):
         if not argv or not argv[0]:
             raise ValueError(f"{key} names no program")
         scripts[key] = cmd.strip()
-    return {"variables": variables, "scripts": scripts}
+    return {"uploadMode": mode, "variables": variables, "scripts": scripts}
 
 
 def read_config(path=None):
@@ -932,6 +1322,13 @@ def read_config(path=None):
     with _cfg_lock:            # Windows refuses to replace a file another thread has open
         text = path.read_text(encoding="utf-8") if path.exists() else '{"variables": {}, "scripts": {}}'
     return check_config(json.loads(text))
+
+
+def upload_mode(path=None):
+    try:
+        return read_config(path)["uploadMode"]
+    except (OSError, ValueError):
+        return DEFAULT_UPLOAD_MODE
 
 
 SCRIPT_LINE = re.compile(rf"\s*(#?)\s*({VID_PREFIX}|{IMG_PREFIX})_(\d+)\s*=(.*)")
@@ -1050,9 +1447,10 @@ class Handler(BaseHTTPRequestHandler):
             gkey, bkey, flkey = gemini_key(), bria_key(), bfl_key()
             hint = lambda k: (k[:4] + "..." + k[-4:]) if len(k) > 8 else ""
             try:
-                variables, cfg_error = read_config()["variables"], ""
+                cfg_data = read_config()
+                variables, up_mode, cfg_error = cfg_data["variables"], cfg_data["uploadMode"], ""
             except (OSError, ValueError) as e:
-                variables, cfg_error = {}, f"{CONFIG.name} unreadable: {e}"
+                variables, up_mode, cfg_error = {}, DEFAULT_UPLOAD_MODE, f"{CONFIG.name} unreadable: {e}"
             return self._json(200, {
                 "hasGeminiKey": bool(gkey),
                 "geminiKeyHint": hint(gkey),
@@ -1070,6 +1468,7 @@ class Handler(BaseHTTPRequestHandler):
                 "bflKeyHint": hint(flkey),
                 # Read per request, so an edit shows up in the drop-downs on the next poll
                 # without restarting the server.
+                "uploadMode": up_mode,
                 "variables": variables,
                 "configError": cfg_error,
                 "pgLive": sorted(PG_LIVE),
@@ -1265,14 +1664,18 @@ class Handler(BaseHTTPRequestHandler):
         log("sys", f"uploaded {name} ({len(raw)//1024} KB) -> {url}")
         return self._json(200, {"url": url, "name": fname, "size": len(raw),
                                 "local": f"http://127.0.0.1:{PORT}/files/{fname}",
-                                "reachable": STATE["tunnel"] == "up"})
+                                "reachable": STATE["tunnel"] in ("up", "direct")})
 
     def _call(self, data):
         url = data.get("url", "")
         if not url.startswith("http"):
             return self._json(400, {"error": "url must be absolute"})
-        body = retarget_files(data.get("body"))
-        res = call_api(data.get("method", "POST"), url, body, data.get("headers"))
+        try:
+            body, extra_headers = prepare_call_media(url, data.get("body"), data.get("headers"))
+        except (OSError, ValueError) as e:
+            log("err", f"POST {url} aborted - {e}")
+            return self._json(400, {"error": str(e)})
+        res = call_api(data.get("method", "POST"), url, body, extra_headers)
         j = res.get("json")
         # fal returns request_id, BytePlus returns id. Kling
         # wraps the task in data{} and QwenCloud in output{} - and both top-level
@@ -1295,11 +1698,15 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "open the page on this computer (or reload it) to "
                                              "change the configuration"})
         try:
+            prev_mode = None
             with _cfg_lock:
                 cfg = read_config()             # raises on a corrupt file: never overwrite one
+                prev_mode = cfg["uploadMode"]
                 if data is not None:
                     cfg = check_config(data)
                     write_user_config(cfg, CONFIG)
+            if data is not None and cfg["uploadMode"] != prev_mode:
+                apply_upload_mode(cfg["uploadMode"])
             return self._json(200, dict(cfg, maxScripts=MAX_SCRIPTS))
         except (OSError, ValueError) as e:
             return self._json(500 if isinstance(e, OSError) else 400, {"error": f"{CONFIG.name}: {e}"})
@@ -1487,7 +1894,7 @@ def main():
         ensure_config()
     except (OSError, ValueError) as e:
         log("err", f"{CONFIG.name} was not created, .env is unchanged: {e}")
-    threading.Thread(target=start_tunnel, daemon=True).start()
+    apply_upload_mode(upload_mode())
     print(f"\n  PIXEL SLINGER  ->  http://127.0.0.1:{PORT}\n")
     print(f"  fal key:      {'set' if fal_key() else 'MISSING - add FAL_KEY to .env'}")
     print(f"  byteplus key: {'set' if ark_key() else 'MISSING - add BYTEPLUS_API_KEY to .env'}")

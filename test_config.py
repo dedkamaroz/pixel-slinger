@@ -51,13 +51,18 @@ def check_fresh_install():
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "config.json"
         server.ensure_config(path, Path(d) / ".env", Path(d) / "b")
-        assert json.loads(path.read_text()) == {"variables": server.DEFAULT_VARIABLES, "scripts": {}}
+        assert json.loads(path.read_text()) == {
+            "uploadMode": "tunnel", "variables": server.DEFAULT_VARIABLES, "scripts": {}}
 
 
 def check_validation():
     ok = server.check_config({"variables": {"location": [" pier ", "", "pier"]}, "scripts": {}})
-    assert ok["variables"]["location"] == ["pier"]
+    assert ok["variables"]["location"] == ["pier"] and ok["uploadMode"] == "tunnel"
+    ok_direct = server.check_config({"uploadMode": "direct", "variables": {}, "scripts": {}})
+    assert ok_direct["uploadMode"] == "direct"
     for bad in ([], {"variables": {}},
+                {"uploadMode": "bogus", "variables": {}, "scripts": {}},
+                {"uploadMode": 123, "variables": {}, "scripts": {}},
                 {"variables": {"location": "pier"}, "scripts": {}},
                 {"variables": {"location": ["random"]}, "scripts": {}},
                 {"variables": {}, "scripts": {"POSTIMGGEN_9": "a.bat"}},
