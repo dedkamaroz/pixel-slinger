@@ -258,6 +258,30 @@
     font-size: 12.5px; letter-spacing: .14em; text-transform: uppercase;
     font-weight: 500; line-height: 1.3; color: #AEB7BF;
   }
+  /* Save folder / post-gen frames fold to a one-line summary: click the label. */
+  .lbl.fold { cursor: pointer; user-select: none; }
+  .lbl.fold::before { content: "▾"; display: inline-block; width: 1.1em; color: var(--muted); }
+  .row.collapsed > .lbl.fold::before { content: "▸"; }
+  .row.collapsed > :not(.lbl):not(.fold-sum) { display: none !important; }
+  .fold-sum { display: none; }
+  .row.collapsed > .lbl small { display: none; }
+  .row.collapsed > .fold-sum { display: block; min-width: 0; }
+  #sf-sum { font-family: var(--mono); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pg-sum { display: none; flex-wrap: wrap; align-items: center; gap: 6px 4px; font-size: 13px; padding-top: 18px; }
+  .row.collapsed > #pg-sum { display: flex; }
+  /* own stacking context: the lines (z-index -1) pass behind the boxes of a wrapped line above */
+  #pg-sum { position: relative; z-index: 0; }
+  .pg-node { position: relative; padding: 3px 8px; border: 1px solid var(--line); background: #0A0C0D; }
+  .pg-node b { color: var(--muted); font-weight: 400; margin-right: 5px; }
+  .pg-arr { color: var(--blue); padding: 0 4px; font-size: 20px; line-height: 1; }
+  .pg-gap { width: 18px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  /* a line from the node up to the save folder line above, ending in an arrowhead */
+  .pg-node.up::before { content: ""; position: absolute; left: 50%; bottom: 100%;
+    height: var(--up, 20px); border-left: 2px solid var(--blue); z-index: -1; }
+  .pg-node.up::after { content: ""; position: absolute; left: calc(50% - 4px);
+    bottom: calc(100% + var(--up, 20px) - 2px); border: 5px solid transparent;
+    border-top: 0; border-bottom: 7px solid var(--blue); }
   .lbl small { display: block; color: var(--muted); letter-spacing: .02em; text-transform: none; font-size: 12px; margin-top: 3px; }
   input, select, textarea {
     padding: 7px 9px; border: 1px solid var(--line); border-radius: 0; font-family: var(--mono);
@@ -470,6 +494,7 @@
       <div><input id="out-dir" placeholder="D:\Photos\shoot-01">
         <button class="ghost" id="dir-pick" title="pick the folder your imports come from - results write straight into it, same naming. Chrome/Edge only; re-pick after a refresh">Source folder&hellip;</button>
         <span id="dir-note" class="note"></span></div>
+      <div class="fold-sum" id="sf-sum"></div>
     </div>
 
     <div class="row full" id="row-postgen" style="border-bottom:1px solid var(--line)">
@@ -477,6 +502,7 @@
       <div id="postgen-vid"></div>
       <div id="postgen-img" style="margin-top:8px"></div>
       <div style="margin-top:8px"><button type="button" id="pg-set">Set Post-Gen Profile</button></div>
+      <div class="fold-sum" id="pg-sum"></div>
     </div>
 
     <div class="body">
@@ -854,7 +880,7 @@ window.addEventListener("pointercancel", conDragEnd);
 /* ---------- save folder ---------- */
 const dirEl = document.getElementById("out-dir");
 dirEl.value = localStorage.getItem("outDir") || "";
-dirEl.oninput = ()=> localStorage.setItem("outDir", dirEl.value.trim());
+dirEl.oninput = ()=>{ localStorage.setItem("outDir", dirEl.value.trim()); sfSummary(); };
 const outDir = ()=> dirEl.value.trim();
 
 // "Source folder": a dropped file's real path is invisible to a page (browser security),
@@ -867,10 +893,10 @@ document.getElementById("dir-pick").onclick = async ()=>{
   if (!window.showDirectoryPicker){ dirNote.textContent = "needs Chrome or Edge"; return; }
   try { srcDir = await showDirectoryPicker({ mode:"readwrite" }); }
   catch(e){ return; }   // cancelled - keep whatever was in use
-  dirEl.disabled = true;
+  dirEl.disabled = true; sfSummary();
   dirNote.innerHTML = `&rarr; <b>${srcDir.name}</b> <a href="#" id="dir-clear">&times;</a>`;
   document.getElementById("dir-clear").onclick = ev =>{ ev.preventDefault(); srcDir = null;
-    dirEl.disabled = false; dirNote.textContent = ""; };
+    dirEl.disabled = false; dirNote.textContent = ""; sfSummary(); };
 };
 
 // Same naming as the server: <input>_<abbr> when the job had an image input, else
@@ -982,6 +1008,7 @@ function pgApply(){
     const box = el.querySelector(".pg-chain");
     if (box) box.checked = own ? prof.chain : localStorage.getItem(store + "chain") === "1";
   });
+  pgSummary();
   pgSetBtn.style.display = CUR_SVC ? "" : "none";
   pgSetBtn.className = prof ? "pg-on" : "pg-off";
   pgSetBtn.textContent = prof ? "Replace Post-Gen Profile (set)" : "Set Post-Gen Profile";
@@ -1018,6 +1045,7 @@ function pgShow(id){
   pgVidEl.style.display = isVid ? "" : "none";
   pgImgEl.style.display = showImg ? "" : "none";
   pgHintEl.textContent = isVid && showImg ? PG_HINT.both : isVid ? PG_HINT.vid : PG_HINT.img;
+  pgSummary();
 }
 // Slot order, blanks dropped - exactly what the server will run, in that order. The saved
 // file decides which row applies, and a row the current tab hides runs nothing, so a stale
@@ -1030,6 +1058,68 @@ const postGen = (isVid)=>{
 const pgChain = (isVid)=> !!(isVid ? pgVidEl : pgImgEl).querySelector(".pg-chain")?.checked;
 // Both rows as they stand right now - taken when a job is queued and carried on the job.
 const pgSnap = ()=> ({ true: [postGen(true), pgChain(true)], false: [postGen(false), pgChain(false)] });
+
+/* ---------- folding the save folder and post-gen frames ---------- */
+// Collapsed, the save folder is one plain line, and the post-gen frame shows only the filled
+// slots: chained, 1 -> 2 -> 3 and a line from the last one up to the folder; unchained, a
+// line from every script up to it (each one writes its own result there).
+const sfSumEl = document.getElementById("sf-sum");
+const pgSumEl = document.getElementById("pg-sum");
+function sfSummary(){
+  sfSumEl.textContent = srcDir ? `${srcDir.name} (source folder)` : outDir() || "outputs/";
+  sfSumEl.title = sfSumEl.textContent;
+  pgSumReach();
+}
+function pgSummary(){
+  const html = [];
+  [[pgVidEl, "video"], [pgImgEl, "image"]].forEach(([el, kind])=>{
+    if (el.style.display === "none") return;
+    const picks = [...el.querySelectorAll("select")]
+      .map((sel, i) => sel.value && [i + 1, sel.selectedOptions[0].textContent]).filter(Boolean);
+    if (!picks.length) return;
+    const chain = !!el.querySelector(".pg-chain")?.checked;
+    if (html.length) html.push(`<span class="pg-gap"></span>`);
+    html.push(`<span class="note">${kind}</span><span class="sr-only">${chain
+      ? "chained, each runs on what the one before wrote, the last saves to the folder"
+      : "each runs on the saved file and saves to the folder"}:</span>`);
+    picks.forEach(([n, label], i)=>{
+      if (chain && i) html.push(`<span class="pg-arr" aria-hidden="true">&rarr;</span>`);
+      const up = !chain || i === picks.length - 1;
+      html.push(`<span class="pg-node${up ? " up" : ""}"><b>${n}</b>${esc(label)}</span>`);
+    });
+  });
+  pgSumEl.innerHTML = html.join("") || `<span class="note">no post-gen scripts selected</span>`;
+  pgSumReach();
+}
+// Each line runs from the top of its node to just under the save folder's visible content,
+// measured per node because the summary wraps on a narrow window.
+function pgSumReach(){
+  const save = document.getElementById("row-savefolder");
+  if (!pgSumEl.offsetParent || !save.offsetParent) return;
+  const bottom = (save.classList.contains("collapsed") ? sfSumEl : dirEl.parentElement)
+    .getBoundingClientRect().bottom;
+  pgSumEl.querySelectorAll(".pg-node.up").forEach(n =>
+    n.style.setProperty("--up", Math.max(n.getBoundingClientRect().top - bottom - 4, 8) + "px"));
+}
+// The console drag and toggle resize the column without a window resize event.
+new ResizeObserver(pgSumReach).observe(document.querySelector(".wrap"));
+document.getElementById("row-postgen").addEventListener("change", pgSummary);
+sfSummary();   // fill the folder line before a restored fold measures against it
+["row-savefolder", "row-postgen"].forEach(id =>{
+  const row = document.getElementById(id), lbl = row.querySelector(".lbl");
+  const set = (c, save = true) =>{
+    row.classList.toggle("collapsed", c);
+    lbl.setAttribute("aria-expanded", String(!c));
+    if (save) try { localStorage.setItem("fold:" + id, c ? "1" : "0"); } catch(e){}
+    pgSummary();
+  };
+  lbl.classList.add("fold");
+  lbl.tabIndex = 0; lbl.setAttribute("role", "button");
+  lbl.title = "click to collapse or expand";
+  lbl.onclick = ()=> set(!row.classList.contains("collapsed"));
+  lbl.onkeydown = ev =>{ if (ev.key === "Enter" || ev.key === " "){ ev.preventDefault(); lbl.onclick(); } };
+  set(localStorage.getItem("fold:" + id) === "1", false);
+});
 
 /* ---------- field spec ---------- */
 // Every model form follows one order: mode/task selector, prompt, prompt variables, negative
