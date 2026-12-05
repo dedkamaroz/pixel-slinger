@@ -24,9 +24,9 @@ global.localStorage = {
 };
 
 // wrapped in a function, or eval's declarations land in this scope and collide
-const { pList, pAdd, pSet, pDel, pDefault, pFirst, cfgState, migrateBrowserPrompts, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar } =
+const { pList, pAdd, pSet, pDel, pDefault, pFirst, cfgState, migrateBrowserPrompts, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar, pParams, pLoadParams } =
   eval("(function(){" + html.slice(html.indexOf("let USERCFG"), html.indexOf("/* ---------- service form")) +
-    "\nreturn { pList, pAdd, pSet, pDel, pDefault, pFirst, cfgState: ()=> USERCFG, migrateBrowserPrompts, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar };})")();
+    "\nreturn { pList, pAdd, pSet, pDel, pDefault, pFirst, cfgState: ()=> USERCFG, migrateBrowserPrompts, pVideo, pLoadVideo, pVideoFields, pPrepareVideos, promptBar, pParams, pLoadParams };})")();
 
 // --- ordering ----------------------------------------------------------------
 assert.deepStrictEqual(pList("skin"), [], "an untouched model has no prompts");
@@ -274,3 +274,23 @@ console.log("ok - optional video presets, modes, plural fields and legacy prompt
   assert.deepStrictEqual(order, ["start prompt-add", "end prompt-add", "start prompt-del", "end prompt-del"]);
   console.log("ok - config writes are serialised in the order they were made");
 })().catch(e => { console.error(e); process.exitCode = 1; });
+
+// --- saved settings ------------------------------------------------------------
+{
+  const svc = {fields:[["prompt","textarea","Prompt",{}],["negative_prompt","textarea","Neg",{}],
+    ["image","file","Image",{}],["images","files","Refs",{}],["mode","select","Mode",{opts:["a","b"]}],
+    ["seed","number","Seed",{}],["hd","bool","HD",{}],["time_of_day","select","Time",{opts:["","Random","night"]}]]};
+  const state = {prompt:"p", negative_prompt:"n", image:"u", images:["u"], mode:"b", seed:7, hd:true, time_of_day:"night"};
+  assert.deepStrictEqual(pParams(svc, state), {mode:"b", seed:7, hd:true, time_of_day:"night"},
+    "settings exclude the prompt, the negative prompt and the media inputs");
+  // A record from before settings were saved leaves the form alone.
+  const s1 = {...state, mode:"a"}; pLoadParams(svc, s1, {id:1, body:"x"});
+  assert.strictEqual(s1.mode, "a");
+  // A record with settings replaces them all: missing ones go back to default (deleted, the
+  // render reseeds), keys that are not settings and non-plain values are ignored.
+  const s2 = {...state};
+  pLoadParams(svc, s2, {params:{mode:"a", hd:{x:1}, image:"evil", prompt:"evil", bogus:1}});
+  assert.deepStrictEqual(s2, {prompt:"p", negative_prompt:"n", image:"u", images:["u"], mode:"a"});
+  console.log("ok - saved settings: what is stored, legacy records, replace-not-merge, key filter");
+}
+

@@ -3,7 +3,7 @@ const fs = require("fs"), assert = require("assert");
 const html = fs.readFileSync(__dirname + "/index.html", "utf8").replace(/\r\n/g,"\n");
 // The dispatch handler now registers each job for the badges/gallery; stub those globals so
 // the sliced handler/renderService can run outside the page.
-Object.assign(globalThis,{jobStart:()=>({}),jobThumb:()=>{},renderJobsUI:()=>{},svcProvider:()=>null,JOBS:[]});
+Object.assign(globalThis,{jobStart:()=>({}),jobThumb:()=>{},pgTrack:()=>{},renderJobsUI:()=>{},svcProvider:()=>null,JOBS:[]});
 const API = "", ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
 const src = html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const SWITCH"));
 const { SERVICES, PUBLISHERS, GROUPS, geminiImageResults: imageResults } = eval(src + "\n({SERVICES,PUBLISHERS,GROUPS,geminiImageResults})");

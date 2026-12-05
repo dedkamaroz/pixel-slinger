@@ -134,7 +134,49 @@ def check_kind_split():
         server.postgen_scripts, server.run_script = real
 
 
+def check_pg_end():
+    """Each tracked run ends with exactly one pgEnd event carrying its own id - also when
+    the chain raises - so the page's blue badge cannot stick on."""
+    import threading
+    events, done = [], threading.Event()
+
+    def fake_log(k, t, m=None):
+        events.append((k, t, m))
+        if m and m.get("pgEnd"):
+            done.set()
+
+    def boom(*a):
+        assert pg_box[0] in server.PG_LIVE, "a running id is published in /api/config"
+        raise RuntimeError("script crashed")
+
+    pg_box = [None]
+
+    real = server.log, server.postprocess
+    server.log, server.postprocess = fake_log, boom
+    try:
+        gate = threading.Event()
+        real_boom = boom
+
+        def gated(*a):
+            gate.wait(5)
+            return real_boom(*a)
+
+        server.postprocess = gated
+        pg = pg_box[0] = server.start_postprocess(Path("x.mp4"), ["POSTVIDGEN_1"], True)
+        gate.set()
+        assert done.wait(5), "no pgEnd event"
+        assert pg not in server.PG_LIVE, "an ended run leaves the live list"
+        other = server.start_postprocess(Path("y.mp4"), ["POSTVIDGEN_1"], True)
+        assert other != pg, "ids never repeat, so a restarted server cannot reuse one a page holds"
+    finally:
+        server.log, server.postprocess = real
+    ends = [m["pgEnd"] for k, t, m in events if m and m.get("pgEnd")]
+    assert ends[0] == pg and ends.count(pg) == 1, ends
+    assert pg.startswith("pg"), pg
+
+
 def main():
+    check_pg_end()
     check_script_lists()
     check_kind_split()
     check_argv()
@@ -189,7 +231,7 @@ def check_face_gate():
                  patch.object(server, "OUTPUTS", directory), \
                  patch.object(server, "download_media", side_effect=lambda url: (url.encode(), "image/png")), \
                  patch.object(server, "compare_faces", side_effect=compare) as gate, \
-                 patch.object(server.threading, "Thread") as worker:
+                 patch.object(server, "start_postprocess", side_effect=lambda *a: "pgX") as worker:
                 status, body = h._save(data)
                 assert gate.call_count == 2
                 assert existing.read_bytes() == b"previous"
@@ -201,9 +243,10 @@ def check_face_gate():
                     assert status == 200
                     paths = [Path(p) for p in body["paths"]]
                     assert [p.read_bytes() for p in paths] == [u.encode() for u in urls]
-                    assert all(args.kwargs["args"][1:] == (["POSTIMGGEN_1"], True)
+                    assert all(args.args[1:] == (["POSTIMGGEN_1"], True)
                                for args in worker.call_args_list)
                     assert worker.call_count == 2
+                    assert body["pg"] == ["pgX", "pgX"], body
 
     assert server.face_verdict("warning\nEstimated Toolpie-style score: 79.6/100 - unlikely same person\n") is False
     assert server.face_verdict("Estimated Toolpie-style score: 81.9/100 - likely same person (extrapolated)") is True

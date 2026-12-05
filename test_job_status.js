@@ -52,4 +52,33 @@ assert.strictEqual(badgeTint([J("fal","error",true), J("fal","busy")], "fal", fa
 // jobs on other providers are ignored
 assert.strictEqual(badgeTint([J("bria","busy"), J("bria","error",false)], "fal", false), null);
 
+// post-gen: a finished job whose post-gen runs are still going -> blue, until the last one ends
+const P = (provider, state, runs) => ({ provider, state, pgRuns: new Set(runs) });
+assert.strictEqual(badgeTint([P("fal","done",["pg1","pg2"])], "fal", false), "pg", "post-gen running -> blue");
+assert.strictEqual(badgeTint([P("fal","done",[])], "fal", false), null, "all post-gen runs ended -> idle");
+assert.strictEqual(badgeTint([P("fal","done",["pg1"]), J("fal","busy")], "fal", false), "busy", "a generation outranks post-gen");
+assert.strictEqual(badgeTint([P("fal","done",["pg1"]), J("fal","error",false)], "fal", false), "err-blink", "an unacked error outranks post-gen");
+assert.strictEqual(badgeTint([P("fal","done",["pg1"]), J("fal","error",false)], "fal", true), "pg", "on-tab: error acked, post-gen shows");
+
 console.log("test_job_status.js OK");
+
+// --- post-gen run tracking: event/response order, a lost pgEnd, the poll that settles it ----
+{
+  const pgSrc = html.slice(html.indexOf("const PG_ENDED"), html.indexOf("/* ---------- config ---------- */"));
+  const JOBS = [];
+  const { pgTrack, pgEnd, pgReconcile } =
+    new Function("JOBS", "applyBadgeStates", pgSrc + "\nreturn { pgTrack, pgEnd, pgReconcile };")(JOBS, () => {});
+  const job = { provider: "fal", state: "done" }; JOBS.push(job);
+  pgEnd("a"); pgTrack(job, ["a"]);                       // pgEnd beat the save response
+  assert.strictEqual(job.pgRuns.size, 0, "an already-ended run never turns the badge blue");
+  pgTrack(job, ["b", "c"]); pgEnd("b");
+  assert.strictEqual(badgeTint([job], "fal", false), "pg", "one of two runs still going -> blue");
+  pgEnd("c");
+  assert.strictEqual(badgeTint([job], "fal", false), null, "last run ended -> idle");
+  pgTrack(job, ["d", "e"]);                              // d's pgEnd is lost in transit
+  pgReconcile(["e"]);
+  assert.deepStrictEqual([...job.pgRuns], ["e"], "the poll drops a run the server no longer has");
+  pgReconcile([]);
+  assert.strictEqual(badgeTint([job], "fal", false), null, "and clears the badge without any pgEnd");
+  console.log("ok - post-gen run tracking: early pgEnd, chains/multiple runs, lost pgEnd healed by the poll");
+}

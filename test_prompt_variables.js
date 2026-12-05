@@ -20,7 +20,7 @@ for (const [key,values] of Object.entries({time_of_day:["morning","day","evening
   expression:["bored","annoyed","impatient","happy","distracted"],wardrobe:["suit","hoodie"]})) {
   const field=pro.fields.find(f=>f[0]===key);
   assert(field && field[1]==="select" && field[3].rerender);
-  assert.strictEqual(field[3].def,"");
+  assert.strictEqual(field[3].def,"Random","no default prompt -> every variable starts on Random");
   for (const value of values) {
     assert(field[3].opts.includes(value));
     assert.strictEqual(pro.promptText({prompt:`{{${key}}}`,[key]:value}),value);
@@ -111,7 +111,10 @@ class Element {
   let ta=find("Prompt template");assert(ta);
   ta.value=template;ta.oninput();
   assert(!find("Prompt preview"));
+  // No default prompt, so every variable opens on Random.
+  for (const l of ["Time of day","Location","Subtle face expression","Wardrobe"]) assert.strictEqual(find(l).value,"Random",l);
   // A missing used selection stops the actual queue handler before any provider request.
+  change("Time of day","");
   await button("Queue request").onclick();
   assert.strictEqual(calls.length,0);assert(errors.some(x=>String(x).includes("Choose time of day")));
   change("Time of day","morning");change("Location","living room");change("Subtle face expression","happy");
@@ -128,18 +131,31 @@ class Element {
   change("Time of day","night");
   assert(pro.promptText(ui.FORMS.nbpro).includes("At night,"));
   ta=find("Prompt template");ta.value="Edited: "+template;ta.oninput();title="Edited template";
-  button("Edit").onclick();
+  change("Aspect ratio","1:1");
+  button("Update").onclick();
+  assert(!button("Edit"),"the button reads Update now");
   assert.strictEqual(ui.pList("nbpro")[0].body,"Edited: "+template);
+  // Update stores the tab's settings, never its media inputs or the prompt texts themselves.
+  const params=ui.pList("nbpro")[0].params;
+  assert.strictEqual(params.time_of_day,"night");assert.strictEqual(params.aspectRatio,"1:1");
+  for (const k of ["prompt","image","images"]) assert(!(k in params),`${k} is not a setting`);
+  // Load replaces whatever was set by hand with the saved settings.
+  change("Time of day","morning");change("Aspect ratio","16:9");
   ta.value="discard unsaved text";ta.oninput();button("Load").onclick();
   assert.strictEqual(find("Prompt template").value,"Edited: "+template);
+  assert.strictEqual(find("Time of day").value,"night");assert.strictEqual(find("Aspect ratio").value,"1:1");
   assert(pro.promptText(ui.FORMS.nbpro).includes("Edited: At night,"));
   ui.renderService("kling25tfal");
   assert(!find("Prompt preview"));assert(!find("Time of day"));assert(!hasLabelHelp());
   ui.renderService("nbpro");
   assert.strictEqual(find("Time of day").value,"night","selections survive switching models");
   button("Clear inputs").onclick();
-  assert.strictEqual(find("Time of day").value,"");
+  assert.strictEqual(find("Time of day").value,"Random","not the default prompt, so its settings are not applied on open");
   assert.strictEqual(find("Prompt template").value,"Edited: "+template,"fresh open loads saved template");
+  button("Default").onclick();button("Clear inputs").onclick();
+  assert.strictEqual(find("Time of day").value,"night","the default prompt's settings apply on open");
+  assert.strictEqual(find("Aspect ratio").value,"1:1");
+  button("Default ✓").onclick();button("Clear inputs").onclick();
   assert(!find("Prompt preview"));assert(hasLabelHelp());
   // Legacy literal prompts still save, load and queue with all selectors unset.
   ta=find("Prompt template");ta.value="Keep this literal prompt";ta.oninput();title="Literal";button("New").onclick();
@@ -161,5 +177,5 @@ class Element {
   ta=find("Prompt template");ta.value="<img src=x onerror=alert(1)> {{expression}}";ta.oninput();
   assert(find("Prompt template").value.includes("<img src=x onerror=alert(1)>"));
   assert(!find("Prompt preview"));
-  console.log("ok - actual form selectors, label help without duplicate preview, count, New/Edit/Load, tab retention, reset, legacy prompts and real queue validation/dispatch");
+  console.log("ok - actual form selectors, label help without duplicate preview, count, New/Update/Load with settings, default-prompt settings, Random by default, tab retention, reset, legacy prompts and real queue validation/dispatch");
 })().catch(e=>{console.error(e);process.exitCode=1;});

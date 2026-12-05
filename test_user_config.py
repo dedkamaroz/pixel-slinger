@@ -73,8 +73,10 @@ def check_ops():
     op = lambda **d: server.apply_config_op(cfg, d)
     op(op="prompt-add", svc="k", prompt={"id": 1, "title": "t", "body": "b"})
     op(op="prompt-add", svc="k", prompt={"id": 2, "title": "t2", "body": "b2"})
-    op(op="prompt-put", svc="k", prompt={"id": 1, "title": "edited", "body": "b"})
+    op(op="prompt-put", svc="k", prompt={"id": 1, "title": "edited", "body": "b",
+                                         "params": {"mode": "a", "seed": 7, "hd": True}})
     assert [p["title"] for p in cfg["prompts"]["k"]] == ["edited", "t2"], "replace by id"
+    assert cfg["prompts"]["k"][0]["params"] == {"mode": "a", "seed": 7, "hd": True}, "settings kept"
     op(op="default", svc="k", id=1)
     op(op="prompt-del", svc="k", id=1)
     assert cfg["prompts"]["k"] == [{"id": 2, "title": "t2", "body": "b2"}]
@@ -91,7 +93,13 @@ def check_ops():
                 {"op": "prompt-add", "svc": "k", "prompt": {"id": 2, "title": "other", "body": "x"}},
                 # deleted in another tab: an edit must not resurrect it
                 {"op": "prompt-put", "svc": "k", "prompt": {"id": 7, "title": "gone", "body": "x"}},
-                {"op": "prompt-add", "svc": "k", "prompt": {"id": 2**53, "title": "t", "body": ""}}):
+                {"op": "prompt-add", "svc": "k", "prompt": {"id": 2**53, "title": "t", "body": ""}},
+                # settings are a flat map of plain values
+                {"op": "prompt-add", "svc": "k", "prompt": {"id": 8, "title": "t", "body": "", "params": [1]}},
+                {"op": "prompt-add", "svc": "k", "prompt": {"id": 9, "title": "t", "body": "", "params": {"a": {"b": 1}}}},
+                # NaN / Infinity parse in Python but would break the browser's JSON.parse
+                {"op": "prompt-add", "svc": "k", "prompt": {"id": 10, "title": "t", "body": "", "params": {"seed": float("nan")}}},
+                {"op": "prompt-add", "svc": "k", "prompt": {"id": 11, "title": "t", "body": "", "params": {"seed": float("inf")}}}):
         try:
             server.apply_config_op(cfg, bad)
         except ValueError:

@@ -97,9 +97,10 @@ wearing {{wardrobe}}, with a subtle {{expression}} expression. Preserve the pers
 Choose **Time of day**, **Location**, **Subtle face expression** and **Wardrobe** from the dropdowns.
 **Random** draws a value each time you queue a request; the console shows which. Automatic retries
 of that request keep the same value. Edit the available values on the **Configuration** tab.
-Help under the Prompt label lists the placeholders; the template stays editable. New/Edit save the
-original placeholders, so Load can reuse them with different selections. Choices survive
-switching tabs during the session; Clear inputs resets them. Only placeholders actually
+Help under the Prompt label lists the placeholders; the template stays editable. New/Update save the
+original placeholders along with the selections, so Load restores both. Every selector starts on
+**Random** unless the model has a default prompt, in which case that prompt's saved selections
+apply. Choices survive switching tabs during the session; Clear inputs resets them. Only placeholders actually
 used in the template require a selection before queueing. Prompts without placeholders
 work as before. The resolved text, not the placeholders or dropdown fields, is sent to the provider.
 Available on every image model that takes a prompt (Nano Banana, Qwen-Image, Seedream, FLUX 3
@@ -279,10 +280,18 @@ Adding a publisher is one `PUBLISHERS` entry, one nav line and three CSS custom 
 ### Prompt library
 
 Every tab with a prompt box has its own saved-prompt store: a picker above the box listing titles
-newest-first, plus **New** / **Edit** / **Load** / **Delete** / **Default**. Opening a tab loads
+newest-first, plus **New** / **Update** / **Load** / **Delete** / **Default**. Opening a tab loads
 that model's default prompt (marked "(default)" in the list; the **Default** button turns green when the
 selected prompt is it, and clicking it again clears it), or the most recent prompt if none is set.
 A live character count sits under the field's label - spaces included, titles excluded.
+
+**Settings travel with the prompt.** New and Update save every setting on the tab with the text:
+mode, aspect ratio, resolution, duration, seed, prompt variables and the rest - everything except
+the input images and other uploaded media. Load replaces whatever is on the form with the saved
+settings, including ones set by hand; settings the record does not hold go back to their defaults.
+Opening a tab applies the settings of the model's default prompt only; with no default, the form
+opens on its own defaults. A prompt saved before this existed has no settings and leaves the form
+alone on Load: load it, set the values, and click **Update** to store them with it.
 
 Prompts, default prompts and post-gen profiles live in `user_config.json` next to `server.py`,
 keyed by model id. The file is gitignored and is created on the first save. Each change is sent
@@ -307,9 +316,9 @@ pins that hook.
 For modes with a video input, the prompt bar also offers an optional **Saved reference
 video** dropdown. Put numeric-named videos (`1.mp4`, `2.mov`, etc.) in `video_reference/`;
 they are listed in numeric order. Select the input role too on models with both feature
-and base videos. **New** / **Edit** saves the selected filename and video workflow with
+and base videos. **New** / **Update** saves the selected filename and video workflow with
 the prompt; **Load** (including automatic loading on first open) restores them. Select
-**No saved reference video** and **Edit** to remove the association. Old prompts still work.
+**No saved reference video** and **Update** to remove the association. Old prompts still work.
 The original stays in `video_reference/`; queuing stages a copy through the existing
 `uploads/` and tunnel flow (200 MB maximum; provider-specific limits still apply).
 Keep the file in place: a missing file stops queuing with an error. Restart the server
@@ -381,6 +390,14 @@ The console reports exhaustion; a script error or missing verdict stops immediat
 than spending more generation requests. Retries are new provider requests and may be billed.
 
 ### Running several jobs at once
+
+Each provider's key badge in the header shows its jobs: **orange** pulse while a generation runs,
+**red** for an error you have not seen yet, and **blue** pulse once a generation has finished
+and been saved but its post-gen scripts are still running. A chained run counts as one, so the
+blue stays on until the last script in the chain exits (or the chain stops on a failure), and
+until every saved file's run has finished. The face-likeness gate runs before the result is
+accepted, so it shows as orange. The server marks the end of each run with a `pgEnd` event and
+also lists the runs still going in `/api/config`, so a missed event clears within 5 seconds.
 
 Jobs are independent - the server is threaded, each tab polls on its own, and results save as
 they land. Queue one model, switch tabs, queue another, and both finish. State is keyed by model

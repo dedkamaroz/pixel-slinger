@@ -88,10 +88,13 @@
   @keyframes errBlink  { 0%,100%{ background:#5e130a } 50%{ background:#F0674A } }
   @keyframes errAlt    { 0%,49%{ background:#F0731F } 50%,100%{ background:#F0674A } }
   @keyframes errAck3   { 0%,100%{ background:#2a0b08 } 50%{ background:#F0674A } }
+  @keyframes pgPulse   { 0%,100%{ background:#1F5E94 } 50%{ background:#4B9CE2 } }
   .badge.busy      { color:#1b0a03; border-color: var(--hot);   animation: busyPulse 1.3s ease-in-out infinite; }
   .badge.err-blink { color:#1b0a03; border-color: var(--armed); animation: errBlink 0.9s ease-in-out infinite; }
   .badge.err-alt   { color:#1b0a03; border-color: var(--armed); animation: errAlt 0.8s step-end infinite; }
   .badge.err-ack3  { color:#1b0a03; border-color: var(--armed); animation: errAck3 0.33s ease-in-out 3; }
+  /* generated and saved, post-gen scripts still running */
+  .badge.pg        { color:#03101b; border-color: var(--blue);  animation: pgPulse 1.3s ease-in-out infinite; }
   .crawl { height: 2px; opacity: .5;
     background: repeating-linear-gradient(115deg, rgba(199,84,31,.85) 0 14px, rgba(10,11,12,0) 14px 28px);
     animation: barCrawl 2.4s linear infinite; }
@@ -586,6 +589,7 @@ function renderPgConsole(){
 
 new EventSource("/events").onmessage = e => {
   const ev = JSON.parse(e.data);
+  if (ev.meta && ev.meta.pgEnd) pgEnd(ev.meta.pgEnd);
   if (ev.meta && ev.meta.postgen) pgConsoleAppend(ev);   // post-gen -> its own console only
   else pushLine(ev);
 };
@@ -655,15 +659,19 @@ function svcModel(svc){
 // orange<->red while a job is still running - but only while the user is on another
 // provider's tab. Opening the provider's own tab acknowledges the error (errAck), so this
 // returns to busy/idle there.
+// "pg" (blue) is a finished generation whose post-gen runs (j.pg, a Set of run ids) are not
+// all done yet; a chained run is one id, so it only clears when the last script in it ends.
 function badgeTint(jobs, provider, onThisProvider){
-  let active = false, errU = false;
+  let active = false, errU = false, pg = false;
   for (const j of jobs){
     if (j.provider !== provider) continue;
     if (j.state === "busy") active = true;
     else if (j.state === "error" && !j.errAck) errU = true;
+    if (j.state === "done" && j.pgRuns && j.pgRuns.size) pg = true;
   }
   if (errU && !onThisProvider) return active ? "err-alt" : "err-blink";
   if (active) return "busy";
+  if (pg) return "pg";
   return null;
 }
 /* JOBTEST-END */
@@ -697,7 +705,7 @@ function applyBadgeStates(){
   for (const [prov, bid] of PROV_BADGES){
     const el = document.getElementById(bid);
     if (!el || el.classList.contains("err-ack3")) continue;
-    el.classList.remove("busy","err-blink","err-alt");
+    el.classList.remove("busy","err-blink","err-alt","pg");
     const tint = badgeTint(JOBS, prov, prov === CUR_PROVIDER);
     if (tint) el.classList.add(tint);
   }
@@ -706,7 +714,7 @@ function applyBadgeStates(){
 function badgeAck3(bid){
   const el = document.getElementById(bid);
   if (!el) return;
-  el.classList.remove("busy","err-blink","err-alt");
+  el.classList.remove("busy","err-blink","err-alt","pg");
   el.classList.add("err-ack3");
   el.addEventListener("animationend", function h(){
     el.classList.remove("err-ack3");
@@ -750,6 +758,28 @@ function jobStart(svc, statusEl, pg){
 function jobThumb(job, previewUrl, isVid){
   if (job && !job.thumbUrl){ job.thumbUrl = previewUrl; job.thumbVid = !!isVid; job.forcedDone = true; renderJobsUI(); }
 }
+// Post-gen runs the server started for a job's saved files. Its pgEnd event can beat the
+// /api/save response when a script fails at once, so ended ids are remembered too - until
+// the next config poll, which settles everything against the server's own list of live runs
+// (pgReconcile). That poll is what clears a run whose pgEnd never arrived.
+const PG_ENDED = new Set();
+function pgReconcile(live){
+  if (!Array.isArray(live)) return;
+  const on = new Set(live);
+  JOBS.forEach(j => j.pgRuns && [...j.pgRuns].forEach(id => { if (!on.has(id)) j.pgRuns.delete(id); }));
+  PG_ENDED.clear();
+}
+function pgTrack(job, ids){
+  if (!job || !Array.isArray(ids)) return;
+  job.pgRuns = job.pgRuns || new Set();
+  ids.forEach(id => { if (!PG_ENDED.delete(id)) job.pgRuns.add(id); });
+  applyBadgeStates();
+}
+function pgEnd(id){
+  const job = JOBS.find(j => j.pgRuns && j.pgRuns.delete(id));
+  if (!job) PG_ENDED.add(id);
+  applyBadgeStates();
+}
 
 /* ---------- config ---------- */
 let CFG_ERR = "";       // last config.json error reported, so the poll logs it once
@@ -779,6 +809,7 @@ async function refreshConfig(){
   pgBuild(CFG.postgenVideo || [], CFG.postgenImage || [], CFG.maxPostgen || 3);
   t.textContent = "TUNNEL " + CFG.tunnel.toUpperCase();
   t.className = "badge " + ({up:"ok", starting:"warn", missing:"bad", down:"bad", off:"warn"}[CFG.tunnel] || "");
+  pgReconcile(CFG.pgLive);
   // refreshConfig owns each key badge's text and base colour; re-overlay any live job tint
   // it just cleared off.
   applyBadgeStates();
@@ -1265,7 +1296,7 @@ const PRO_PROMPT_VARIABLES = [
   ["location","Location","replaces {{location}} in the prompt template"],
   ["expression","Subtle face expression","replaces {{expression}}; describe it as subtle in your template"],
   ["wardrobe","Wardrobe","replaces {{wardrobe}} in the prompt template"],
-].map(([key,label,hint]) => [key,"select",label,{opts:[...VAR_FIXED],def:"",rerender:true,variable:true,hint}]);
+].map(([key,label,hint]) => [key,"select",label,{opts:[...VAR_FIXED],def:"Random",rerender:true,variable:true,hint}]);
 function setPromptVars(values){
   PRO_PROMPT_VARIABLES.forEach(([key,,,o]) => o.opts.splice(0, o.opts.length, ...VAR_FIXED, ...(values[key] || [])));
 }
@@ -2340,15 +2371,36 @@ function pPut(id, rec, op = "prompt-put"){
 // saved inside the same millisecond - so bump past anything already taken.
 // `neg` (the negative prompt) rides along for models that have one; it is left off entirely for
 // models that do not, and older saved prompts simply have no `neg` key - both read back as absent.
-function pAdd(id, title, body, neg, video){
+// `params` is every other setting on the tab (see pParams); records saved before it existed
+// have none, and loading one of those leaves the form's settings as they are.
+function pAdd(id, title, body, neg, video, params){
   const list = pList(id);
   let pid = Date.now();
   while (list.some(p => p.id === pid)) pid++;
-  pPut(id, {id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {})}, "prompt-add");
+  pPut(id, {id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {}), params}, "prompt-add");
   return pid;
 }
-function pSet(id, pid, title, body, neg, video){
-  pPut(id, {id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {})});
+function pSet(id, pid, title, body, neg, video, params){
+  pPut(id, {id:pid, title, body, ...(neg === undefined ? {} : {neg}), ...(video ? {video} : {}), params});
+}
+
+// The settings a saved prompt carries: every field on the tab except the prompt and negative
+// prompt (saved as body/neg) and the media inputs (images are per-job; reference videos ride
+// in `video`). Only fields showing now are in state, so a hidden field is not saved.
+const pParamFields = svc => svc.fields.filter(([n,t]) =>
+  !["file","files"].includes(t) && n !== "prompt" && !/^negative_?prompt$/i.test(n));
+const pParams = (svc, state) => Object.fromEntries(pParamFields(svc)
+  .filter(([n]) => state[n] !== undefined).map(([n]) => [n, state[n]]));
+// A record with params replaces every setting: the ones it holds are set, the rest go back
+// to their defaults (the next render seeds them). Only this tab's own setting fields, and
+// only plain values - the renderer then resets any value its options no longer offer.
+function pLoadParams(svc, state, p){
+  const saved = p && p.params;
+  if (!saved || typeof saved !== "object") return;
+  pParamFields(svc).forEach(([n]) => {
+    const v = saved[n];
+    if (["string","number","boolean"].includes(typeof v)) state[n] = v; else delete state[n];
+  });
 }
 function pDel(id, pid){
   USERCFG.prompts[id] = (USERCFG.prompts[id] || []).filter(p => p.id !== pid);
@@ -2451,15 +2503,17 @@ function promptBar(svcId, ta, apply, fresh, ctx){
   const add = btn("p-new", "New", ()=>{
     const title = (window.prompt("Title for this prompt") || "").trim();
     if (!title) return;
-    PSEL[svcId] = pAdd(svcId, title, ta.value, negNow(), pVideo(ctx.svc, ctx.state));
+    PSEL[svcId] = pAdd(svcId, title, ta.value, negNow(), pVideo(ctx.svc, ctx.state), pParams(ctx.svc, ctx.state));
     fill();
     local("sys", `prompt "${title}" saved for ${svcId}`);
   });
-  const edit = btn("p-edit", "Edit", ()=>{
+  // Update overwrites the selected record with the form as it stands, settings included -
+  // which is also how a prompt saved before settings were stored picks them up.
+  const edit = btn("p-edit", "Update", ()=>{
     const p = current(); if (!p) return;
     const title = (window.prompt("Title for this prompt", p.title) || "").trim();
     if (!title) return;
-    pSet(svcId, p.id, title, ta.value, negNow(), pVideo(ctx.svc, ctx.state));
+    pSet(svcId, p.id, title, ta.value, negNow(), pVideo(ctx.svc, ctx.state), pParams(ctx.svc, ctx.state));
     fill();
     local("sys", `prompt "${title}" updated for ${svcId}`);
   });
@@ -2467,6 +2521,7 @@ function promptBar(svcId, ta, apply, fresh, ctx){
     const p = current(); if (!p) return;
     ta.value = p.body; apply(p.body);
     if (negKey && "neg" in p) ctx.state[negKey] = p.neg || "";
+    pLoadParams(ctx.svc, ctx.state, p);
     pLoadVideo(ctx.svc, ctx.state, p);
     ctx.redraw();
   });
@@ -2565,6 +2620,9 @@ function renderService(id, state){
   FORMS[id] = state;
   if (fresh){
     const latest = pFirst(id);
+    // Settings come only from a prompt set as this model's default; without one the form
+    // keeps its own defaults, which puts every prompt variable on Random.
+    if (latest && latest.id === USERCFG.defaultPrompts[id]) pLoadParams(svc, state, latest);
     if (latest) pLoadVideo(svc, state, latest);
   }
   FORM_HOST.innerHTML = "";
@@ -3246,6 +3304,7 @@ async function finishImageAttempt(urls, id, { run, attempt, status, out, abbr, i
       return retry();
     }
     paths = r.paths;
+    pgTrack(job, r.pg);
     if (paths?.length !== urls.length){
       status.className = "note bad";
       status.textContent = r.rejected ? `face comparison failed after ${FACE_TRIES} attempts`
@@ -3346,7 +3405,7 @@ function showResult(el, url, id, abbr, input, opts={}){
     }
     const r = await post("/api/save", { url, dir: outDir(), abbr, input, scripts, chain });
     b.disabled = false;
-    if (r.path){ b.textContent = "Saved"; b.title = r.path; }
+    if (r.path){ b.textContent = "Saved"; b.title = r.path; pgTrack(opts.job, r.pg); }
     else { b.textContent = "Retry save"; local("err", "save failed: " + (r.error||"?")); }
   };
   c.appendChild(b);

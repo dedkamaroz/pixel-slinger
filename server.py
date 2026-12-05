@@ -21,6 +21,7 @@ import atexit
 import base64
 import itertools
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -675,6 +676,30 @@ def postprocess(path, keys, chain=False):
         path = chain_output(path, before, exts)
 
 
+PG_LIVE = set()   # ids of post-gen runs still going; /api/config publishes it
+
+
+def start_postprocess(path, keys, chain):
+    """Run postprocess off-thread and return its id. Whatever happens - every script run,
+    a chain stopped early, an exception - the run ends with one pgEnd event, so the page
+    can keep a provider badge blue until each of its post-gen runs has finished. The event
+    is only the fast path: PG_LIVE in /api/config lets a page that missed it (dropped
+    stream, server restart) clear the badge on its next poll. Random ids, so a restarted
+    server never hands out an id an open page still holds."""
+    pg = "pg" + secrets.token_hex(6)
+    PG_LIVE.add(pg)
+
+    def run():
+        try:
+            postprocess(path, keys, chain)
+        finally:
+            PG_LIVE.discard(pg)
+            log("sys", f"post-gen finished for {Path(path).name}", {"postgen": True, "pgEnd": pg})
+
+    threading.Thread(target=run, daemon=True).start()
+    return pg
+
+
 # --- the page -----------------------------------------------------------------
 
 # --- user config: saved prompts, default prompts, post-gen profiles ---------------
@@ -731,8 +756,15 @@ def _valid_id(i):
 
 
 def _valid_prompt(p):
+    # params (the tab's settings) is optional - older records have none - and flat: a
+    # setting is a string, number or true/false, never a nested value.
+    params = p.get("params", {}) if isinstance(p, dict) else None
+    # NaN / Infinity parse in Python but not in the browser, so one would break the page's load.
     return (isinstance(p, dict) and _valid_id(p.get("id"))
-            and isinstance(p.get("title"), str) and isinstance(p.get("body"), str))
+            and isinstance(p.get("title"), str) and isinstance(p.get("body"), str)
+            and isinstance(params, dict)
+            and all(isinstance(v, (str, int, bool)) or (isinstance(v, float) and math.isfinite(v))
+                    for v in params.values()))
 
 
 def _valid_profile(prof):
@@ -1040,6 +1072,7 @@ class Handler(BaseHTTPRequestHandler):
                 # without restarting the server.
                 "variables": variables,
                 "configError": cfg_error,
+                "pgLive": sorted(PG_LIVE),
                 "postgenVideo": [{"key": x["key"], "label": x["label"]}
                                  for x in postgen_scripts(VID_PREFIX)],
                 "postgenImage": [{"key": x["key"], "label": x["label"]}
@@ -1364,10 +1397,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self._local_request():
             keys = []
         # Off-thread: the chain is minutes of encoding, the page is waiting on this response.
-        if keys:
-            threading.Thread(target=postprocess, args=(dest, keys, bool(data.get("chain"))),
-                             daemon=True).start()
-        return self._json(200, {"path": str(dest)})
+        pg = [start_postprocess(dest, keys, bool(data.get("chain")))] if keys else []
+        return self._json(200, {"path": str(dest), "pg": pg})
 
     def _save_face_checked(self, data):
         keys = data.get("scripts")
@@ -1425,11 +1456,8 @@ class Handler(BaseHTTPRequestHandler):
                 {"postgen": True})
             return self._json(200, {"rejected": True})
         rest = [k for k in keys if k != key]
-        if rest:
-            for path in paths:
-                threading.Thread(target=postprocess, args=(path, rest, bool(data.get("chain"))),
-                                 daemon=True).start()
-        return self._json(200, {"paths": [str(p) for p in paths]})
+        pg = [start_postprocess(path, rest, bool(data.get("chain"))) for path in paths] if rest else []
+        return self._json(200, {"paths": [str(p) for p in paths], "pg": pg})
 
 
 class Server(ThreadingHTTPServer):
