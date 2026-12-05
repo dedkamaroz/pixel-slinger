@@ -503,6 +503,11 @@ _FREEIMAGE_KEY_RE = re.compile(
 )
 QWEN_INLINE_MAX = 10 * 1024 * 1024
 DIRECT_CACHE_TTL = 1800
+FAL_DELETE_URL = "https://rest.fal.ai/storage/files/delete"
+# Requested on every upload as a backstop. In a live test (06/12/2026) fal accepted this header
+# on a direct REST upload but still served the file past its expiry, so the explicit delete in
+# the fal CDN cleanup section is what actually removes inputs.
+FAL_LIFECYCLE = json.dumps({"expiration_duration_seconds": 24 * 3600})
 
 _fal_token_lock = threading.Lock()
 _fal_token = {"key": "", "token": "", "token_type": "", "base_url": "", "expires": 0.0}
@@ -607,7 +612,7 @@ def _upload_fal_cdn(path, mime):
     if not key:
         raise ValueError("FAL_KEY missing from .env")
     cached = _cache_get("fal", path)
-    if cached:
+    if cached and fal_reserve(cached):  # one being deleted is uploaded afresh instead
         return cached
     size = path.stat().st_size
     for attempt in range(2):
@@ -619,6 +624,7 @@ def _upload_fal_cdn(path, mime):
                     f"{tok['base_url']}/files/upload/multipart", data=b"", method="POST",
                     headers={"Authorization": auth, "Accept": "application/json",
                              "Content-Type": mime, "X-Fal-File-Name": path.name,
+                             "X-Fal-Object-Lifecycle-Preference": FAL_LIFECYCLE,
                              "User-Agent": "pixel-slinger"},
                 )
                 with urllib.request.urlopen(init_req, timeout=60) as r:
@@ -655,6 +661,7 @@ def _upload_fal_cdn(path, mime):
                     f"{tok['base_url']}/files/upload", data=path.read_bytes(), method="POST",
                     headers={"Authorization": auth, "Accept": "application/json",
                              "Content-Type": mime, "X-Fal-File-Name": path.name,
+                             "X-Fal-Object-Lifecycle-Preference": FAL_LIFECYCLE,
                              "User-Agent": "pixel-slinger"},
                 )
                 with urllib.request.urlopen(req, timeout=180) as r:
@@ -663,6 +670,7 @@ def _upload_fal_cdn(path, mime):
             if not url:
                 raise ValueError("fal CDN upload returned no access_url")
             log("sys", f"uploaded {path.name} -> fal CDN")
+            fal_track_upload(url)
             return _cache_put("fal", path, url)
         except urllib.error.HTTPError as e:
             if e.code == 401 and attempt == 0:
@@ -852,6 +860,224 @@ def _upload_public_image_or_media(path, mime, label):
         f"{label} require a public URL in Direct mode. Add {need} to .env, "
         f"or switch Upload mode to Tunnel on the Configuration tab."
     )
+
+
+# --- fal CDN cleanup: delete uploaded inputs once their jobs are over ---------
+# Every fal CDN upload is recorded in .fal_uploads.json with the job ids that use it. While an
+# /api/call is in flight, the uploads its body carries are reserved, so a sibling job finishing
+# meanwhile cannot delete them, and an upload being deleted is never handed out from the cache.
+# A job's inputs are deleted when /api/call sees it reach a terminal state, or at once when the
+# provider definitively rejects the submit or answers synchronously. Anything a crash, closed
+# tab or ambiguous submit left behind is swept by age. The record is a file so a restart does
+# not forget what to delete.
+
+FAL_UPLOADS_FILE = ROOT / ".fal_uploads.json"
+FAL_ORPHAN_AGE = 6 * 3600     # an upload no job ever claimed
+FAL_JOB_MAX_AGE = 24 * 3600   # an upload whose job never reported an end (matches FAL_LIFECYCLE)
+# fal COMPLETED, Kling succeed/failed, BytePlus succeeded/failed/cancelled/expired,
+# QwenCloud SUCCEEDED/FAILED/CANCELED/UNKNOWN.
+TERMINAL_STATES = {"completed", "succeed", "succeeded", "success", "failed", "fail", "error",
+                   "cancelled", "canceled", "expired", "unknown"}
+
+_fal_files_lock = threading.Lock()
+# url -> {"ts": upload time, "jobs": [job id, ...], "inflight": live calls, "deleting": bool};
+# inflight and deleting are runtime-only and reset on load.
+_fal_files = None
+_fal_reserved = threading.local()  # .urls: uploads the current /api/call request reserved
+
+
+def _fal_files_load():
+    """The upload record (caller holds _fal_files_lock). A corrupt file is set aside, not lost."""
+    global _fal_files
+    if _fal_files is None:
+        _fal_files = {}
+        try:
+            raw = json.loads(FAL_UPLOADS_FILE.read_text(encoding="utf-8"))
+            for u, e in raw.items():
+                _fal_files[u] = {"ts": float(e.get("ts", 0)), "inflight": 0, "deleting": False,
+                                 "jobs": [str(j) for j in e.get("jobs", [])]}
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, AttributeError, TypeError) as e:
+            bad = FAL_UPLOADS_FILE.with_name(FAL_UPLOADS_FILE.name + ".corrupt")
+            try:
+                os.replace(FAL_UPLOADS_FILE, bad)
+            except OSError:
+                pass
+            log("warn", f"{FAL_UPLOADS_FILE.name} unreadable ({e}); moved to {bad.name}, "
+                        "its fal CDN files will expire on fal's side or need deleting by hand")
+            _fal_files = {}
+    return _fal_files
+
+
+def _fal_files_save():
+    """Write the record atomically (caller holds _fal_files_lock)."""
+    tmp = FAL_UPLOADS_FILE.with_name(FAL_UPLOADS_FILE.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({u: {"ts": e["ts"], "jobs": e["jobs"]}
+                                   for u, e in _fal_files.items()}), encoding="utf-8")
+        os.replace(tmp, FAL_UPLOADS_FILE)
+    except OSError as e:
+        log("warn", f"{FAL_UPLOADS_FILE.name} not written: {e}")
+
+
+def _cache_forget(url):
+    """Drop a resolved URL from the direct cache so a re-run uploads afresh, not a dead link."""
+    with _direct_cache_lock:
+        for k in [k for k, v in _direct_cache.items() if v[0] == url]:
+            del _direct_cache[k]
+
+
+def _fal_delete(url, key):
+    """Delete one file from fal's CDN. True when it is gone (a 404 counts)."""
+    req = urllib.request.Request(
+        FAL_DELETE_URL, data=json.dumps({"file_url": url}).encode(), method="POST",
+        headers={"Authorization": f"Key {key}", "Content-Type": "application/json",
+                 "User-Agent": "pixel-slinger"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            r.read()
+        return True
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return True
+        log("warn", f"fal CDN delete failed (HTTP {e.code}); the age sweep retries it")
+    except Exception as e:
+        log("warn", f"fal CDN delete failed: {redact(str(e), key)}; the age sweep retries it")
+    return False
+
+
+def fal_reserve(url):
+    """Claim a cached or fresh upload for the current /api/call. False if it is being deleted
+    (or was), in which case the caller uploads afresh. Outside a request this is a no-op."""
+    with _fal_files_lock:
+        e = _fal_files_load().get(url)
+        if e is None or e["deleting"]:
+            return False
+        urls = getattr(_fal_reserved, "urls", None)
+        if urls is not None:
+            e["inflight"] += 1
+            urls.append(url)
+    return True
+
+
+def _fal_release(urls, force=False):
+    """Delete the given uploads off-thread. Without force, only those no live job or in-flight
+    call still holds. Each is claimed under the lock first, so it is deleted once."""
+    with _fal_files_lock:
+        files = _fal_files_load()
+        claimed = []
+        for u in dict.fromkeys(urls):
+            e = files.get(u)
+            if e and not e["deleting"] and not e["inflight"] and (force or not e["jobs"]):
+                e["deleting"] = True
+                claimed.append(u)
+    if not claimed:
+        return
+    for u in claimed:
+        _cache_forget(u)
+
+    def run():
+        key = fal_key()
+        gone = [u for u in claimed if key and _fal_delete(u, key)]
+        if not key:
+            log("warn", "FAL_KEY missing - fal CDN inputs not deleted")
+        with _fal_files_lock:
+            files = _fal_files_load()
+            for u in claimed:
+                if u in gone:
+                    files.pop(u, None)
+                elif u in files:
+                    files[u]["deleting"] = False  # left for the age sweep to retry
+            _fal_files_save()
+        if gone:
+            log("sys", f"deleted {len(gone)} input file(s) from fal CDN")
+    threading.Thread(target=run, daemon=True).start()
+
+
+def fal_sweep_orphans():
+    """Delete uploads no job claimed within FAL_ORPHAN_AGE, and any older than FAL_JOB_MAX_AGE
+    whatever jobs they still name (a job that never reported an end)."""
+    now = time.time()
+    with _fal_files_lock:
+        old = [u for u, e in _fal_files_load().items()
+               if now - e["ts"] > (FAL_JOB_MAX_AGE if e["jobs"] else FAL_ORPHAN_AGE)]
+    _fal_release(old, force=True)
+
+
+def fal_track_upload(url):
+    with _fal_files_lock:
+        # setdefault: should fal ever hand back a URL it already gave us, keep its job links
+        _fal_files_load().setdefault(url, {"ts": time.time(), "jobs": [], "inflight": 0,
+                                           "deleting": False})
+        _fal_files_save()
+    fal_reserve(url)
+    fal_sweep_orphans()
+
+
+def fal_call_begin():
+    _fal_reserved.urls = []
+
+
+def fal_call_end(job_id=None, release=False):
+    """Hand this request's reservations over: to job_id if the provider took the job; released
+    for deletion if release (a definitive rejection or a synchronous answer); otherwise kept
+    for the age sweep, since an ambiguous failure may still have started a job."""
+    urls, _fal_reserved.urls = getattr(_fal_reserved, "urls", None) or [], None
+    if not urls:
+        return
+    with _fal_files_lock:
+        files = _fal_files_load()
+        for u in urls:
+            e = files.get(u)
+            if e is None:
+                continue
+            e["inflight"] = max(0, e["inflight"] - 1)
+            if job_id and str(job_id) not in e["jobs"]:
+                e["jobs"].append(str(job_id))
+        if job_id:
+            _fal_files_save()
+    if release:
+        _fal_release(urls)
+
+
+def fal_job_finished(job_id):
+    """A job reached a terminal state: release the uploads no other live job still needs."""
+    job_id = str(job_id)
+    with _fal_files_lock:
+        files = _fal_files_load()
+        mine = [u for u, e in files.items() if job_id in e["jobs"]]
+        for u in mine:
+            files[u]["jobs"].remove(job_id)
+        if mine:
+            _fal_files_save()
+    _fal_release(mine)
+    fal_sweep_orphans()  # also retries earlier failed deletes once they are old enough
+
+
+def job_payload(j):
+    """The nested task object: Kling's data{} on submit or its one-item data[] on a
+    /tasks?task_ids= poll, QwenCloud's output{}. None when there is no such object."""
+    if not isinstance(j, dict):
+        return None
+    d = j.get("data") or j.get("output")
+    if isinstance(d, list) and len(d) == 1:
+        d = d[0]
+    return d if isinstance(d, dict) else None
+
+
+def job_terminal(j):
+    """True when a provider status payload says the job is over, whichever way it went."""
+    if not isinstance(j, dict):
+        return False
+    d = job_payload(j)
+    for src in (j, d or {}):
+        for k in ("status", "task_status"):
+            v = src.get(k)
+            if isinstance(v, str) and v.lower() in TERMINAL_STATES:
+                return True
+    return False
 
 
 def prepare_call_media(url, body, extra_headers=None):
@@ -1775,25 +2001,48 @@ class Handler(BaseHTTPRequestHandler):
         url = data.get("url", "")
         if not url.startswith("http"):
             return self._json(400, {"error": "url must be absolute"})
+        fal_call_begin()  # fal CDN uploads this call resolves are reserved until fal_call_end
         try:
             body, extra_headers = prepare_call_media(url, data.get("body"), data.get("headers"))
         except (OSError, ValueError) as e:
+            fal_call_end(release=True)  # nothing reached the provider
             log("err", f"POST {url} aborted - {e}")
             return self._json(400, {"error": str(e)})
+        except BaseException:
+            fal_call_end(release=True)
+            raise
+        try:
+            return self._call_send(url, data, body, extra_headers)
+        finally:
+            fal_call_end()  # no-op once _call_send handed the reservations over
+
+    def _call_send(self, url, data, body, extra_headers):
         res = call_api(data.get("method", "POST"), url, body, extra_headers)
         j = res.get("json")
         # fal returns request_id, BytePlus returns id. Kling
         # wraps the task in data{} and QwenCloud in output{} - and both top-level
         # request_ids name the HTTP call, not the job, so the nested id has to win or
         # history records the wrong thing.
-        d = (j.get("data") or j.get("output")) if isinstance(j, dict) else None
-        rid = (d.get("id") or d.get("task_id")) if isinstance(d, dict) else None
+        d = job_payload(j)
+        rid = (d.get("id") or d.get("task_id")) if d else None
         rid = rid or ((j.get("requestId") or j.get("request_id") or j.get("id"))
                       if isinstance(j, dict) else None)
         STATE["history"].append({
             "ts": datetime.now(AEST).isoformat(timespec="seconds"),
             "url": url, "status": res["status"], "requestId": rid,
         })
+        # Direct mode's fal CDN inputs: tie them to the job they went out with; delete them
+        # when a poll shows that job is over, or now if the provider answered synchronously or
+        # definitively refused. A timeout, transport error or 5xx may still have started a job,
+        # so those inputs stay for the age sweep.
+        done, status = job_terminal(j), res["status"]
+        if res.get("ok") and rid and not done:
+            fal_call_end(job_id=rid)
+        else:
+            refused = 400 <= status < 500 and status != 408
+            fal_call_end(release=(res.get("ok") or refused))
+        if rid and done:
+            fal_job_finished(rid)
         return self._json(200, res)
 
     def _settings(self, data=None):
@@ -2003,6 +2252,7 @@ def main():
     except (OSError, ValueError) as e:
         log("err", f"{CONFIG.name} was not created, .env is unchanged: {e}")
     apply_upload_mode(upload_mode())
+    fal_sweep_orphans()  # inputs a crash or closed tab left on fal's CDN
     print(f"\n  PIXEL SLINGER  ->  http://127.0.0.1:{PORT}\n")
     print(f"  fal key:      {'set' if fal_key() else 'MISSING - add FAL_KEY to .env'}")
     print(f"  byteplus key: {'set' if ark_key() else 'MISSING - add BYTEPLUS_API_KEY to .env'}")

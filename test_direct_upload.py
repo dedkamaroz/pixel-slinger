@@ -41,10 +41,14 @@ def _with_env(env_map, mode="direct"):
                 encoding="utf-8",
             )
             self_ctx.pidfile = d / ".server.pid"
-            self_ctx.old = (server.UPLOADS, server.CONFIG, server.PIDFILE, dict(server.STATE))
+            self_ctx.fal_record = d / ".fal_uploads.json"
+            self_ctx.old = (server.UPLOADS, server.CONFIG, server.PIDFILE, server.FAL_UPLOADS_FILE,
+                            dict(server.STATE))
             server.UPLOADS = self_ctx.uploads
             server.CONFIG = self_ctx.cfg_path
             server.PIDFILE = self_ctx.pidfile
+            server.FAL_UPLOADS_FILE = self_ctx.fal_record
+            server._fal_files = None
             server._direct_cache.clear()
             server._fal_token.update({"key": "", "token": "", "token_type": "", "base_url": "", "expires": 0.0})
             self_ctx.patcher = mock.patch.object(server, "load_env", return_value=dict(env_map))
@@ -53,7 +57,8 @@ def _with_env(env_map, mode="direct"):
 
         def __exit__(self_ctx, *a):
             self_ctx.patcher.stop()
-            server.UPLOADS, server.CONFIG, server.PIDFILE, old_state = self_ctx.old
+            server.UPLOADS, server.CONFIG, server.PIDFILE, server.FAL_UPLOADS_FILE, old_state = self_ctx.old
+            server._fal_files = None
             server.STATE.clear()
             server.STATE.update(old_state)
             server._direct_cache.clear()
@@ -520,6 +525,193 @@ def test_fetch_freeimage_key_and_save_env():
         with mock.patch.object(server.urllib.request, "urlopen", return_value=_FakeResp(html)):
             server.fetch_freeimage_key(env_path=env2)
         assert env2.read_text(encoding="utf-8") == "FAL_KEY=xyz\nFREEIMAGE_API_KEY=0123456789abcdef0123456789abcdef\n"
+
+
+class _SyncThread:
+    """Runs the target on start(), so the off-thread fal deletes are deterministic here."""
+    def __init__(self, target=None, args=(), daemon=None):
+        self.target, self.args = target, args
+
+    def start(self):
+        self.target(*self.args)
+
+
+def test_fal_cdn_inputs_deleted_when_job_ends():
+    png = b"\x89PNG\r\n\x1a\ncleanup"
+    keys = {"FAL_KEY": "fal-secret-key-99999", "KLINGAI_API_KEY": "api-key-kling-test1234"}
+    uploads, deleted, lifecycle = iter(range(100)), [], []
+    provider = {}  # url -> canned provider JSON for the /api/call under test
+
+    def fake_urlopen(req, timeout=30):
+        url = req.full_url
+        if "storage/auth/token" in url:
+            return _FakeResp(json.dumps({"token": "tok", "token_type": "Bearer",
+                                         "base_url": "https://v3.fal.media",
+                                         "expires_at": "2099-01-01T00:00:00Z"}))
+        if url == "https://v3.fal.media/files/upload":
+            lifecycle.append(req.get_header("X-fal-object-lifecycle-preference"))
+            return _FakeResp(json.dumps({"access_url": f"https://v3.fal.media/files/m/{next(uploads)}.bin"}))
+        if url == server.FAL_DELETE_URL:
+            assert req.get_header("Authorization") == "Key fal-secret-key-99999"
+            deleted.append(json.loads(req.data)["file_url"])
+            return _FakeResp("")
+        if url in provider:
+            return _FakeResp(json.dumps(provider[url]))
+        raise AssertionError(f"unexpected url {url}")
+
+    class H:
+        _call_send = server.Handler._call_send
+
+        def _json(self, code, obj):
+            self.out = obj
+
+    def call(url, body=None, method="POST"):
+        h = H()
+        server.Handler._call(h, {"url": url, "body": body, "method": method})
+        return h.out
+
+    sub = "https://queue.fal.run/fal-ai/x"
+    poll = "https://queue.fal.run/fal-ai/x/requests/r1/status"
+    with _with_env(keys, mode="direct") as ctx, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_urlopen), \
+            mock.patch.object(server.threading, "Thread", _SyncThread):
+        (ctx.uploads / "c1_img.png").write_bytes(png)
+        local = "http://127.0.0.1:8787/files/c1_img.png"
+
+        # Queued job: input uploaded with an expiry request, recorded against the job, kept while running
+        provider[sub] = {"request_id": "r1", "status": "IN_QUEUE"}
+        call(sub, {"image_url": local})
+        assert json.loads(lifecycle[0]) == {"expiration_duration_seconds": 86400}
+        rec = json.loads(ctx.fal_record.read_text())
+        assert rec["https://v3.fal.media/files/m/0.bin"]["jobs"] == ["r1"] and not deleted
+        provider[poll] = {"request_id": "r1", "status": "IN_PROGRESS"}
+        call(poll, method="GET")
+        assert not deleted
+
+        # A second job reusing the cached upload keeps it alive past the first job's end
+        provider[sub] = {"request_id": "r2", "status": "IN_QUEUE"}
+        call(sub, {"image_url": local})
+        assert len(lifecycle) == 1  # cache hit, no re-upload
+        provider[poll] = {"request_id": "r1", "status": "COMPLETED"}
+        call(poll, method="GET")
+        assert not deleted
+        provider[poll] = {"request_id": "r2", "status": "COMPLETED"}
+        call(poll, method="GET")
+        assert deleted == ["https://v3.fal.media/files/m/0.bin"]
+        assert json.loads(ctx.fal_record.read_text()) == {} and not server._direct_cache
+
+        # Kling's real shapes (README): submit nests the id in data{}, the /tasks?task_ids= poll
+        # answers a one-item data[] list
+        kl = "https://api-singapore.klingai.com/motion-control/kling-3.0"
+        klpoll = "https://api-singapore.klingai.com/tasks?task_ids=k1"
+        (ctx.uploads / "c2_vid.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42v")
+        provider[kl] = {"code": 0, "request_id": "http-call", "data": {"id": "k1", "status": "submitted"}}
+        call(kl, {"contents": [{"type": "video", "url": "http://127.0.0.1:8787/files/c2_vid.mp4"}]})
+        assert server._fal_files["https://v3.fal.media/files/m/1.bin"]["jobs"] == ["k1"]
+        provider[klpoll] = {"code": 0, "data": [{"id": "k1", "status": "processing"}]}
+        call(klpoll, method="GET")
+        assert "https://v3.fal.media/files/m/1.bin" not in deleted
+        provider[klpoll] = {"code": 0, "data": [{"id": "k1", "status": "failed"}]}
+        call(klpoll, method="GET")
+        assert deleted[-1] == "https://v3.fal.media/files/m/1.bin"
+
+        # A rejected submit and a synchronous answer both release inputs at once
+        provider.pop(sub)
+        def reject(req, timeout=30):
+            if req.full_url == sub:
+                raise urllib.error.HTTPError(sub, 422, "bad", {}, io.BytesIO(b'{"detail":"bad"}'))
+            return fake_urlopen(req, timeout)
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=reject):
+            call(sub, {"image_url": local})
+        assert deleted[-1] == "https://v3.fal.media/files/m/2.bin"
+        sync = "https://fal.run/fal-ai/x"
+        provider[sync] = {"images": [{"url": "https://v3.fal.media/files/out.png"}]}
+        call(sync, {"image_url": local})
+        assert deleted[-1] == "https://v3.fal.media/files/m/3.bin"
+
+        # An ambiguous failure (5xx, timeout) may still have started a job: inputs stay on record
+        n = len(deleted)
+        def flaky(req, timeout=30):
+            if req.full_url == sub:
+                raise urllib.error.HTTPError(sub, 503, "busy", {}, io.BytesIO(b"{}"))
+            return fake_urlopen(req, timeout)
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=flaky):
+            call(sub, {"image_url": local})
+        assert len(deleted) == n
+        kept = [u for u, e in json.loads(ctx.fal_record.read_text()).items() if not e["jobs"]]
+        assert kept == ["https://v3.fal.media/files/m/4.bin"]
+        assert server._fal_files[kept[0]]["inflight"] == 0
+
+        # Race: job A ends while job B's submit, reusing A's cached upload, is still in flight
+        provider[sub] = {"request_id": "rA", "status": "IN_QUEUE"}
+        server._fal_files.clear(); server._direct_cache.clear()
+        call(sub, {"image_url": local})
+        shared = "https://v3.fal.media/files/m/5.bin"
+        server.fal_call_begin()
+        b_body, _ = server.prepare_call_media(sub, {"image_url": local})
+        assert b_body["image_url"] == shared and server._fal_files[shared]["inflight"] == 1
+        server.fal_job_finished("rA")
+        assert shared not in deleted  # B holds it
+        server.fal_call_end(job_id="rB")
+        assert server._fal_files[shared]["jobs"] == ["rB"] and shared not in deleted
+        server.fal_job_finished("rB")
+        assert deleted[-1] == shared
+
+        # An upload mid-delete is never handed out from the cache: the next call uploads afresh
+        provider[sub] = {"request_id": "rC", "status": "IN_QUEUE"}
+        call(sub, {"image_url": local})
+        mid = "https://v3.fal.media/files/m/6.bin"
+        server._fal_files[mid]["deleting"] = True
+        server._fal_files[mid]["jobs"] = []
+        server.fal_call_begin()
+        again, _ = server.prepare_call_media(sub, {"image_url": local})
+        server.fal_call_end(release=True)
+        assert again["image_url"] == "https://v3.fal.media/files/m/7.bin"
+
+        # Age sweep: unclaimed past FAL_ORPHAN_AGE goes; claimed survives until FAL_JOB_MAX_AGE
+        now = server.time.time()
+        lost = "https://v3.fal.media/files/m/lost.bin"
+        stale = "https://v3.fal.media/files/m/stale.bin"
+        live = "https://v3.fal.media/files/m/live.bin"
+        new = "https://v3.fal.media/files/m/new.bin"
+        ctx.fal_record.write_text(json.dumps({
+            lost: {"ts": now - server.FAL_ORPHAN_AGE - 5, "jobs": []},
+            stale: {"ts": now - server.FAL_JOB_MAX_AGE - 5, "jobs": ["gone"]},
+            live: {"ts": now - server.FAL_ORPHAN_AGE - 5, "jobs": ["running"]},
+            new: {"ts": now, "jobs": ["live"]}}))
+        server._fal_files = None
+        server.fal_sweep_orphans()
+        assert lost in deleted and stale in deleted and live not in deleted and new not in deleted
+        assert sorted(json.loads(ctx.fal_record.read_text())) == sorted([live, new])
+
+        # A failed delete stays on record for the next sweep
+        def fail_delete(req, timeout=30):
+            if req.full_url == server.FAL_DELETE_URL:
+                raise urllib.error.HTTPError(req.full_url, 500, "boom", {}, io.BytesIO(b""))
+            return fake_urlopen(req, timeout)
+        with mock.patch.object(server.urllib.request, "urlopen", side_effect=fail_delete):
+            server.fal_job_finished("live")
+        assert new in json.loads(ctx.fal_record.read_text())
+        assert server._fal_files[new]["deleting"] is False  # free for the sweep to retry
+
+        # A corrupt record is set aside, not silently overwritten
+        ctx.fal_record.write_text("{not json")
+        server._fal_files = None
+        with server._fal_files_lock:
+            assert server._fal_files_load() == {}
+        assert (ctx.fal_record.parent / ".fal_uploads.json.corrupt").read_text() == "{not json"
+
+
+def test_job_terminal_states():
+    t = server.job_terminal
+    assert t({"status": "COMPLETED"}) and t({"status": "succeeded"}) and t({"status": "expired"})
+    assert t({"data": {"task_status": "succeed"}}) and t({"output": {"task_status": "FAILED"}})
+    assert t({"code": 0, "data": [{"id": "k1", "status": "succeeded"}]})
+    assert not t({"code": 0, "data": [{"id": "k1", "status": "submitted"}]})
+    assert server.job_payload({"data": [{"id": "k1"}]}) == {"id": "k1"}
+    assert server.job_payload({"data": [{"id": "a"}, {"id": "b"}]}) is None
+    assert not t({"status": "IN_QUEUE"}) and not t({"data": {"task_status": "processing"}})
+    assert not t({"output": {"task_status": "RUNNING"}}) and not t({"status": 200}) and not t(None)
 
 
 if __name__ == "__main__":

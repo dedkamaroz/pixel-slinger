@@ -234,6 +234,16 @@ provider at submit time:
   `.env` yet, the server fetches the public guest key from https://freeimage.host/api once and
   saves it to `.env` automatically (or click **Fetch freeimage.host key now** in Configuration).
 
+Inputs uploaded to fal's CDN do not stay there. The server records each one in `.fal_uploads.json`
+(gitignored) with the jobs that use it, and deletes it through fal's storage API once a status poll
+shows every one of those jobs finished or failed, or at once if the provider refuses the submit or
+answers synchronously. A timeout or 5xx on submit may still have started a job, so those inputs are
+left for an age sweep: 6 hours for an upload no job claimed, 24 hours otherwise. The sweep runs at
+startup and as jobs come and go, so a crash or a closed tab does not leave files behind. Uploads also
+ask fal for a 24-hour expiry, but in testing fal did not enforce it, so the delete is what counts.
+DashScope's `oss://` files expire on their own after 48 hours. `freeimage.host` has no delete API,
+so anything sent there stays.
+
 ## Why a tunnel is needed
 
 Every provider here takes image and video inputs as **public URLs**, not as uploads. A dropped
