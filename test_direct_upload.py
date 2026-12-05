@@ -230,8 +230,9 @@ def test_fal_cdn_and_freeimage_fallback():
         )
         assert body["image_url"] == "https://iili.io/mock123.png"
 
-    # Missing both FAL_KEY and FREEIMAGE_API_KEY on Bria v1 -> clear actionable error
-    with _with_env({"BRIA_API_KEY": "bria-key-12345"}, mode="direct") as ctx:
+    # Missing both FAL_KEY and FREEIMAGE_API_KEY on Bria v1 when auto-fetch fails -> clear actionable error
+    with _with_env({"BRIA_API_KEY": "bria-key-12345"}, mode="direct") as ctx, \
+            mock.patch.object(server, "fetch_freeimage_key", side_effect=ValueError("offline")):
         (ctx.uploads / "car.png").write_bytes(png)
         try:
             server.prepare_call_media(
@@ -241,6 +242,18 @@ def test_fal_cdn_and_freeimage_fallback():
             raise AssertionError("expected ValueError")
         except ValueError as e:
             assert "FAL_KEY or FREEIMAGE_API_KEY" in str(e) and "Tunnel" in str(e)
+
+    # Auto-fetch succeeds on first use when FAL_KEY and FREEIMAGE_API_KEY are absent
+    with _with_env({"BRIA_API_KEY": "bria-key-12345"}, mode="direct") as ctx, \
+            mock.patch.object(server, "fetch_freeimage_key", return_value="abcdef0123456789abcdef0123456789") as mf, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_freeimage):
+        (ctx.uploads / "car2.png").write_bytes(png)
+        body, _ = server.prepare_call_media(
+            "https://engine.prod.bria-api.com/v1/product/vehicle/harmonize",
+            {"image_url": "http://127.0.0.1:8787/files/car2.png"},
+        )
+        assert body["image_url"] == "https://iili.io/mock123.png"
+        assert mf.call_count == 1
 
     # Kling video with NO FAL_KEY -> clear error (freeimage is images-only)
     with _with_env({"KLINGAI_API_KEY": "api-key-kling-test1234", "FREEIMAGE_API_KEY": "fi-secret-987654"}, mode="direct") as ctx:
@@ -293,6 +306,7 @@ def test_secret_redaction_on_upload_errors():
         )
 
     with _with_env({"FAL_KEY": fal_secret}, mode="direct") as ctx, \
+            mock.patch.object(server, "fetch_freeimage_key", side_effect=ValueError("offline")), \
             mock.patch.object(server.urllib.request, "urlopen", side_effect=boom_fal):
         (ctx.uploads / "f.png").write_bytes(png)
         try:
@@ -485,6 +499,27 @@ def test_tunnel_mode_unchanged_and_live_switch():
             assert stale_gen not in started_gens
             server.apply_upload_mode("direct")
             assert server.STATE["tunnel"] == "direct"
+
+
+def test_fetch_freeimage_key_and_save_env():
+    html = '<h2>API Key</h2>\n<input id="code" type="text" value="0123456789abcdef0123456789abcdef" readonly="">'
+    with tempfile.TemporaryDirectory() as d:
+        env = Path(d) / ".env"
+        env.write_text("KLINGAI_API_KEY=keep-me\n# FREEIMAGE_API_KEY=\n", encoding="utf-8")
+        with mock.patch.object(server.urllib.request, "urlopen", return_value=_FakeResp(html)):
+            got = server.fetch_freeimage_key(env_path=env)
+        assert got == "0123456789abcdef0123456789abcdef"
+        text = env.read_text(encoding="utf-8")
+        assert "KLINGAI_API_KEY=keep-me\n" in text
+        assert "FREEIMAGE_API_KEY=0123456789abcdef0123456789abcdef\n" in text
+        assert "# FREEIMAGE_API_KEY=" not in text
+
+        # Appending when no placeholder line exists
+        env2 = Path(d) / ".env2"
+        env2.write_text("FAL_KEY=xyz", encoding="utf-8")
+        with mock.patch.object(server.urllib.request, "urlopen", return_value=_FakeResp(html)):
+            server.fetch_freeimage_key(env_path=env2)
+        assert env2.read_text(encoding="utf-8") == "FAL_KEY=xyz\nFREEIMAGE_API_KEY=0123456789abcdef0123456789abcdef\n"
 
 
 if __name__ == "__main__":

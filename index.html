@@ -3578,13 +3578,14 @@ async function renderConfig(){
     Array.from({length:cfg.maxScripts}, (_,i)=> field(`${prefix}_${i+1}`, `${title} ${i+1}`, "",
       at => `<input type="text" class="cfg-script" ${at}>`)).join("") + `</div>`;
   const modeHint = m => m === "direct"
-    ? `No cloudflared or public tunnel. Images send inline, Qwen/Wan uses DashScope OSS, and fal or URL-only media uses fal CDN (FAL_KEY) or <a href="https://freeimage.host/api" target="_blank" rel="noopener">freeimage.host</a> (FREEIMAGE_API_KEY).`
+    ? `No cloudflared or public tunnel. Images send inline, Qwen/Wan uses DashScope OSS, and fal or URL-only media uses fal CDN (FAL_KEY) or <a href="https://freeimage.host/api" target="_blank" rel="noopener">freeimage.host</a> (auto-fetched once into .env).`
     : "Hosts uploads/ over a cloudflared quick tunnel, or reverse SSH when TUNNEL_SSH_HOST is set in .env.";
   box.innerHTML =
     `<div class="category">File uploads</div><div class="grid one">` +
     field("uploadMode", "Upload mode", "takes effect immediately on save",
       at => `<select class="cfg-mode" ${at}><option value="tunnel">Tunnel (cloudflared / SSH)</option><option value="direct">Direct (no tunnel, provider-native)</option></select>`) +
     `</div><p class="note cfg-mode-note"></p>` +
+    `<div class="actions cfg-fi-bar" style="padding-top:2px"><button type="button" class="ghost cfg-fi-btn">Fetch freeimage.host key now</button><span class="note cfg-fi-status" aria-live="polite"></span></div>` +
     `<div class="category">Prompt variables</div><div class="grid">` +
     PRO_PROMPT_VARIABLES.map(([key,,label])=> field(key, label, `{{${key}}} - one value per line`,
       at => `<textarea rows="8" class="cfg-var" ${at}></textarea>`)).join("") +
@@ -3592,15 +3593,31 @@ async function renderConfig(){
      <p class="note">Post-gen scripts: enter the full path to the script, plus any arguments. The saved file's path is
        added at the end, or put in place of {}. Post-gen profiles remember the slot number, not the script.</p>` +
     scripts("Video script", "POSTVIDGEN") + scripts("Image script", "POSTIMGGEN") +
-    `<div class="actions"><button type="button">Save configuration</button><span class="note" aria-live="polite"></span></div>`;
+    `<div class="actions"><button type="button" class="cfg-save">Save configuration</button><span class="note cfg-save-status" aria-live="polite"></span></div>`;
   // Set as properties, not markup: the commands contain quotes.
-  const modeEl = box.querySelector(".cfg-mode"), modeNote = box.querySelector(".cfg-mode-note");
+  const modeEl = box.querySelector(".cfg-mode"), modeNote = box.querySelector(".cfg-mode-note"),
+        fiBar = box.querySelector(".cfg-fi-bar"), fiBtn = box.querySelector(".cfg-fi-btn"),
+        fiStatus = box.querySelector(".cfg-fi-status");
   modeEl.value = cfg.uploadMode === "direct" ? "direct" : "tunnel";
-  modeNote.innerHTML = modeHint(modeEl.value);
-  modeEl.onchange = () => { modeNote.innerHTML = modeHint(modeEl.value); };
+  const syncModeUi = () => {
+    modeNote.innerHTML = modeHint(modeEl.value);
+    fiBar.style.display = modeEl.value === "direct" ? "" : "none";
+  };
+  if (cfg.hasFreeimageKey) { fiBtn.style.display = "none"; fiStatus.textContent = "FREEIMAGE_API_KEY is saved in .env"; }
+  syncModeUi();
+  modeEl.onchange = syncModeUi;
+  fiBtn.onclick = async () => {
+    fiBtn.disabled = true; fiStatus.className = "note cfg-fi-status"; fiStatus.textContent = "fetching key...";
+    try {
+      const r = await post("/api/fetch-freeimage-key", {});
+      if (r.error) throw new Error(r.error);
+      fiBtn.style.display = "none";
+      fiStatus.textContent = `saved FREEIMAGE_API_KEY (${r.hint}) to .env`;
+    } catch (e) { fiStatus.className = "note bad cfg-fi-status"; fiStatus.textContent = e.message; fiBtn.disabled = false; }
+  };
   box.querySelectorAll(".cfg-var").forEach(el => el.value = (cfg.variables[el.dataset.key] || []).join("\n"));
   box.querySelectorAll(".cfg-script").forEach(el => el.value = cfg.scripts[el.dataset.key] || "");
-  const btn = box.querySelector("button"), status = box.querySelector(".actions .note");
+  const btn = box.querySelector(".cfg-save"), status = box.querySelector(".cfg-save-status");
   btn.onclick = async ()=>{
     const read = (cls, val)=> Object.fromEntries([...box.querySelectorAll(cls)].map(el => [el.dataset.key, val(el.value)]));
     btn.disabled = true; status.className = "note"; status.textContent = "saving...";

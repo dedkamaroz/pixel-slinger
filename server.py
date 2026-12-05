@@ -497,6 +497,10 @@ FAL_CDN_TOKEN_URL = "https://rest.alpha.fal.ai/storage/auth/token?storage_type=f
 FAL_MULTIPART_THRESHOLD = 100 * 1024 * 1024
 FAL_MULTIPART_CHUNK = 10 * 1024 * 1024
 FREEIMAGE_UPLOAD_URL = "https://freeimage.host/api/1/upload"
+FREEIMAGE_API_PAGE = "https://freeimage.host/api"
+_FREEIMAGE_KEY_RE = re.compile(
+    r"API\s*Key.*?value=[\"']([0-9a-fA-F]{16,64})[\"']", re.IGNORECASE | re.DOTALL
+)
 QWEN_INLINE_MAX = 10 * 1024 * 1024
 DIRECT_CACHE_TTL = 1800
 
@@ -741,9 +745,54 @@ def _upload_dashscope_oss(path, mime, model):
     return _cache_put(("oss", model), path, oss_url)
 
 
-def _upload_freeimage(path, mime):
-    """Upload a local image to freeimage.host using FREEIMAGE_API_KEY (images only)."""
+def _save_env_key(name, value, path=None):
+    """Set or uncomment NAME=value in .env atomically, preserving all other lines."""
+    env_path = path or (ROOT / ".env")
+    with _cfg_lock:
+        text = env_path.read_text(encoding="utf-8") if env_path.exists() else ""
+        line_re = re.compile(rf"^(?:#\s*)?{re.escape(name)}\s*=.*$", re.MULTILINE)
+        new_line = f"{name}={value}"
+        if line_re.search(text):
+            updated = line_re.sub(new_line, text, count=1)
+        else:
+            sep = "" if (not text or text.endswith("\n")) else "\n"
+            updated = f"{text}{sep}{new_line}\n"
+        tmp = env_path.with_name(env_path.name + ".tmp")
+        tmp.write_bytes(updated.encode("utf-8"))
+        os.replace(tmp, env_path)
+
+
+def fetch_freeimage_key(env_path=None):
+    """Fetch the public guest API key from freeimage.host/api once and save it to .env."""
+    req = urllib.request.Request(FREEIMAGE_API_PAGE, headers={"User-Agent": "pixel-slinger"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            html = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        raise ValueError(f"could not reach {FREEIMAGE_API_PAGE}: {e}") from e
+    m = _FREEIMAGE_KEY_RE.search(html)
+    if not m:
+        raise ValueError(f"could not find API key on {FREEIMAGE_API_PAGE}")
+    key = m.group(1).strip()
+    _save_env_key("FREEIMAGE_API_KEY", key, env_path)
+    log("sys", f"saved FREEIMAGE_API_KEY ({redact(key, key)}) to .env from {FREEIMAGE_API_PAGE}")
+    return key
+
+
+def _ensure_freeimage_key():
     key = freeimage_key()
+    if key:
+        return key
+    try:
+        return fetch_freeimage_key()
+    except (OSError, ValueError) as e:
+        log("warn", f"auto-fetch freeimage.host key failed: {e}")
+        return ""
+
+
+def _upload_freeimage(path, mime, key=None):
+    """Upload a local image to freeimage.host using FREEIMAGE_API_KEY (images only)."""
+    key = (key or freeimage_key()).strip()
     if not key:
         raise ValueError("FREEIMAGE_API_KEY missing from .env")
     if not mime.startswith("image/"):
@@ -779,19 +828,24 @@ def _upload_freeimage(path, mime):
 
 def _upload_public_image_or_media(path, mime, label):
     """Host a local file on fal CDN (if FAL_KEY is set), falling back to freeimage.host for images
-    when fal CDN has a transient/server error (never on 401/403 auth errors)."""
+    when fal CDN has a transient/server error (never on 401/403 auth errors). If FREEIMAGE_API_KEY
+    is not yet in .env, fetches the public guest key from freeimage.host/api once and saves it."""
     if fal_key():
         try:
             return _upload_fal_cdn(path, mime)
         except _AuthError:
             raise
         except ValueError as e:
-            if mime.startswith("image/") and freeimage_key():
-                log("warn", f"fal CDN failed ({e}) - falling back to freeimage.host")
-                return _upload_freeimage(path, mime)
+            if mime.startswith("image/"):
+                fi_key = _ensure_freeimage_key()
+                if fi_key:
+                    log("warn", f"fal CDN failed ({e}) - falling back to freeimage.host")
+                    return _upload_freeimage(path, mime, key=fi_key)
             raise
-    if mime.startswith("image/") and freeimage_key():
-        return _upload_freeimage(path, mime)
+    if mime.startswith("image/"):
+        fi_key = _ensure_freeimage_key()
+        if fi_key:
+            return _upload_freeimage(path, mime, key=fi_key)
     need = ("FAL_KEY or FREEIMAGE_API_KEY (free key: https://freeimage.host/api)"
             if mime.startswith("image/") else "FAL_KEY")
     raise ValueError(
@@ -1674,6 +1728,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(500 if isinstance(e, OSError) else 400, {"error": str(e)})
         if path == "/api/settings":
             return self._settings(data)
+        if path == "/api/fetch-freeimage-key":
+            if not self._authed() or not self._local_request():
+                return self._json(403, {"error": "open the page on this computer (or reload it) to fetch the key"})
+            try:
+                key = fetch_freeimage_key()
+                return self._json(200, {"ok": True, "hint": redact(key, key)})
+            except (OSError, ValueError) as e:
+                return self._json(502 if isinstance(e, ValueError) else 500, {"error": str(e)})
         if path == "/api/call":
             return self._call(data)
         if path == "/api/save":
@@ -1752,7 +1814,8 @@ class Handler(BaseHTTPRequestHandler):
                     write_user_config(cfg, CONFIG)
                     if cfg["uploadMode"] != prev_mode:
                         apply_upload_mode(cfg["uploadMode"])
-            return self._json(200, dict(cfg, maxScripts=MAX_SCRIPTS))
+            return self._json(200, dict(cfg, maxScripts=MAX_SCRIPTS,
+                                        hasFreeimageKey=bool(freeimage_key())))
         except (OSError, ValueError) as e:
             return self._json(500 if isinstance(e, OSError) else 400, {"error": f"{CONFIG.name}: {e}"})
 

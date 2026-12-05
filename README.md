@@ -230,8 +230,9 @@ provider at submit time:
   larger assets upload to DashScope temporary OSS (`oss://...`) using `QWENCLOUD_API_KEY`.
 - **bfl.ai, Bria v2:** raw base64 inline.
 - **fal.ai, Bria v1:** uploads to fal CDN v3 (`FAL_KEY`). Image inputs fall back to `freeimage.host`
-  if `FREEIMAGE_API_KEY` is set in `.env` (free key at https://freeimage.host/api) and `FAL_KEY` is
-  missing or fal CDN fails.
+  when `FAL_KEY` is missing or fal CDN hits a transient error; if `FREEIMAGE_API_KEY` is not in
+  `.env` yet, the server fetches the public guest key from https://freeimage.host/api once and
+  saves it to `.env` automatically (or click **Fetch freeimage.host key now** in Configuration).
 
 ## Why a tunnel is needed
 
