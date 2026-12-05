@@ -259,14 +259,14 @@ def test_secret_redaction_on_upload_errors():
     png = b"\x89PNG\r\n\x1a\nleakcheck"
     secret = "fi-SUPERSECRET-TOKEN-9999"
 
-    def boom(req, timeout=30):
+    def boom_fi(req, timeout=30):
         raise urllib.error.HTTPError(
             req.full_url, 403, "Forbidden", {},
             io.BytesIO(f"rejected key={secret}".encode()),
         )
 
     with _with_env({"BRIA_API_KEY": "bria-key-12345", "FREEIMAGE_API_KEY": secret}, mode="direct") as ctx, \
-            mock.patch.object(server.urllib.request, "urlopen", side_effect=boom):
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=boom_fi):
         (ctx.uploads / "x.png").write_bytes(png)
         try:
             server.prepare_call_media(
@@ -276,6 +276,186 @@ def test_secret_redaction_on_upload_errors():
             raise AssertionError("expected ValueError")
         except ValueError as e:
             assert secret not in str(e), f"secret leaked in error: {e}"
+
+    # fal CDN token + key redacted on 500 error
+    fal_secret = "fal-SUPERSECRET-99999"
+    tok_secret = "tok-SUPERSECRET-88888"
+
+    def boom_fal(req, timeout=30):
+        if "storage/auth/token" in req.full_url:
+            return _FakeResp(json.dumps({
+                "token": tok_secret, "token_type": "Bearer",
+                "base_url": "https://v3.fal.media", "expires_at": "2099-01-01T00:00:00Z",
+            }))
+        raise urllib.error.HTTPError(
+            req.full_url, 500, "Server Error", {},
+            io.BytesIO(f"bad token={tok_secret} key={fal_secret}".encode()),
+        )
+
+    with _with_env({"FAL_KEY": fal_secret}, mode="direct") as ctx, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=boom_fal):
+        (ctx.uploads / "f.png").write_bytes(png)
+        try:
+            server.prepare_call_media(
+                "https://queue.fal.run/blackforestlabs/flux-3/edit-image",
+                {"image_urls": ["http://127.0.0.1:8787/files/f.png"]},
+            )
+            raise AssertionError("expected ValueError")
+        except ValueError as e:
+            assert fal_secret not in str(e) and tok_secret not in str(e), f"secret leaked: {e}"
+
+    # DashScope signature + key redacted on OSS error
+    qwen_secret = "sk-ws-SUPERSECRET-7777"
+    sig_secret = "sig-SUPERSECRET-6666"
+
+    def boom_oss(req, timeout=30):
+        if "action=getPolicy" in req.full_url:
+            return _FakeResp(json.dumps({"data": {
+                "upload_host": "https://oss.example/up", "upload_dir": "temp",
+                "oss_access_key_id": "ak", "signature": sig_secret, "policy": "pol",
+            }}))
+        raise urllib.error.HTTPError(
+            req.full_url, 403, "Forbidden", {},
+            io.BytesIO(f"sig={sig_secret} key={qwen_secret}".encode()),
+        )
+
+    with _with_env({"QWENCLOUD_API_KEY": qwen_secret}, mode="direct") as ctx, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=boom_oss):
+        (ctx.uploads / "v.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
+        try:
+            server.prepare_call_media(
+                "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis",
+                {"model": "wan3.0-video", "input": {"media": [{"url": "http://127.0.0.1:8787/files/v.mp4"}]}},
+            )
+            raise AssertionError("expected ValueError")
+        except ValueError as e:
+            assert qwen_secret not in str(e) and sig_secret not in str(e), f"secret leaked: {e}"
+
+
+def test_fal_401_retry_multipart_and_auth_no_fallback():
+    png = b"\x89PNG\r\n\x1a\n" + b"A" * 24
+    calls = []
+
+    # 1) 401 on first upload refreshes token (force=True) and succeeds on retry
+    def retry_once(req, timeout=30):
+        calls.append(req.full_url)
+        if "storage/auth/token" in req.full_url:
+            n = sum("storage/auth/token" in u for u in calls)
+            return _FakeResp(json.dumps({
+                "token": f"tok-round-{n}", "token_type": "Bearer",
+                "base_url": "https://v3.fal.media", "expires_at": "2099-01-01T00:00:00Z",
+            }))
+        if req.get_header("Authorization") == "Bearer tok-round-1":
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"expired"))
+        return _FakeResp(json.dumps({"access_url": "https://v3.fal.media/files/retried.png"}))
+
+    with _with_env({"FAL_KEY": "fal-key-123456789"}, mode="direct") as ctx, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=retry_once):
+        (ctx.uploads / "r.png").write_bytes(png)
+        body, _ = server.prepare_call_media(
+            "https://queue.fal.run/blackforestlabs/flux-3/edit-image",
+            {"image_urls": ["http://127.0.0.1:8787/files/r.png"]},
+        )
+        assert body["image_urls"] == ["https://v3.fal.media/files/retried.png"]
+        assert sum("storage/auth/token" in u for u in calls) == 2
+
+    # 2) fal 5xx falls back to freeimage.host when FREEIMAGE_API_KEY is set
+    def fal_503_then_fi(req, timeout=30):
+        if "storage/auth/token" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 503, "Unavailable", {}, io.BytesIO(b"down"))
+        if req.full_url == server.FREEIMAGE_UPLOAD_URL:
+            return _FakeResp(json.dumps({"status_code": 200, "image": {"url": "https://iili.io/fallback.png"}}))
+        raise AssertionError(f"unexpected {req.full_url}")
+
+    with _with_env({"FAL_KEY": "fal-key-123456789", "FREEIMAGE_API_KEY": "fi-key-123456789"}, mode="direct") as ctx, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fal_503_then_fi):
+        (ctx.uploads / "fb.png").write_bytes(png)
+        body, _ = server.prepare_call_media(
+            "https://queue.fal.run/blackforestlabs/flux-3/edit-image",
+            {"image_urls": ["http://127.0.0.1:8787/files/fb.png"]},
+        )
+        assert body["image_urls"] == ["https://iili.io/fallback.png"]
+
+    # 3) fal 401 auth failure must NOT silently publish to freeimage.host
+    def fal_401_bad_key(req, timeout=30):
+        if "storage/auth/token" in req.full_url:
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, io.BytesIO(b"bad key"))
+        raise AssertionError("must not fall back to freeimage on auth error")
+
+    with _with_env({"FAL_KEY": "fal-bad-key-12345", "FREEIMAGE_API_KEY": "fi-key-123456789"}, mode="direct") as ctx, \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fal_401_bad_key):
+        (ctx.uploads / "priv.png").write_bytes(png)
+        try:
+            server.prepare_call_media(
+                "https://queue.fal.run/blackforestlabs/flux-3/edit-image",
+                {"image_urls": ["http://127.0.0.1:8787/files/priv.png"]},
+            )
+            raise AssertionError("expected auth error")
+        except ValueError as e:
+            assert "401" in str(e)
+
+    # 4) Streaming multipart path (> FAL_MULTIPART_THRESHOLD)
+    mp_parts = []
+
+    def fake_mp(req, timeout=30):
+        if "storage/auth/token" in req.full_url:
+            return _FakeResp(json.dumps({
+                "token": "tok-mp", "token_type": "Bearer",
+                "base_url": "https://v3.fal.media", "expires_at": "2099-01-01T00:00:00Z",
+            }))
+        if req.full_url.endswith("/files/upload/multipart"):
+            return _FakeResp(json.dumps({"access_url": "https://v3.fal.media/files/mp/big.mp4", "uploadId": "up1"}))
+        if "/multipart/up1/" in req.full_url and req.get_method() == "PUT":
+            mp_parts.append(req.data)
+            return _FakeResp("", headers={"etag": f"etag-{len(mp_parts)}"})
+        if req.full_url.endswith("/multipart/up1/complete"):
+            payload = json.loads(req.data.decode())
+            assert len(payload["parts"]) == 3
+            return _FakeResp("{}")
+        raise AssertionError(f"unexpected {req.full_url}")
+
+    with _with_env({"FAL_KEY": "fal-key-123456789"}, mode="direct") as ctx, \
+            mock.patch.object(server, "FAL_MULTIPART_THRESHOLD", 10), \
+            mock.patch.object(server, "FAL_MULTIPART_CHUNK", 10), \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_mp):
+        big = b"\x00\x00\x00\x18ftypmp42" + b"Z" * 15  # 27 bytes -> 3 chunks (10, 10, 7)
+        (ctx.uploads / "big.mp4").write_bytes(big)
+        body, _ = server.prepare_call_media(
+            "https://queue.fal.run/fal-ai/kling-video/v2.6/pro/image-to-video",
+            {"video_url": "http://127.0.0.1:8787/files/big.mp4"},
+        )
+        assert body["video_url"] == "https://v3.fal.media/files/mp/big.mp4"
+        assert b"".join(mp_parts) == big
+
+
+def test_qwen_inline_size_boundary_and_gemini_fallback():
+    big_png = b"\x89PNG\r\n\x1a\n" + b"X" * 32
+
+    def fake_oss(req, timeout=30):
+        if "action=getPolicy" in req.full_url:
+            return _FakeResp(json.dumps({"data": {
+                "upload_host": "https://oss.example/up", "upload_dir": "temp/img",
+                "oss_access_key_id": "ak", "signature": "sig", "policy": "pol",
+            }}))
+        return _FakeResp("", status=200)
+
+    with _with_env({"QWENCLOUD_API_KEY": "sk-ws-test12345678", "GEMINI_API_KEY": "AIzaTestKey12345678"}, mode="direct") as ctx, \
+            mock.patch.object(server, "QWEN_INLINE_MAX", 16), \
+            mock.patch.object(server.urllib.request, "urlopen", side_effect=fake_oss):
+        (ctx.uploads / "big.png").write_bytes(big_png)
+        body, hdrs = server.prepare_call_media(
+            "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation",
+            {"model": "qwen-image-3.0-pro", "input": {"img": "http://127.0.0.1:8787/files/big.png"}},
+        )
+        assert body["input"]["img"].startswith("oss://temp/img/")
+        assert hdrs.get("X-DashScope-OssResourceResolve") == "enable"
+
+        # Gemini direct URL survival -> inline data URI
+        gbody, _ = server.prepare_call_media(
+            "https://generativelanguage.googleapis.com/v1beta/interactions",
+            {"url": "http://127.0.0.1:8787/files/big.png"},
+        )
+        assert gbody["url"].startswith("data:image/png;base64,")
 
 
 def test_tunnel_mode_unchanged_and_live_switch():
@@ -294,6 +474,17 @@ def test_tunnel_mode_unchanged_and_live_switch():
         assert server.STATE["tunnel"] == "direct"
         assert server.STATE["public_base"] == ""
         assert json.loads(ctx.pidfile.read_text()) == {"server": server.os.getpid()}
+
+        # Switching direct -> tunnel invokes start_tunnel with the new generation; stale gen is a no-op
+        started_gens = []
+        with mock.patch.object(server, "start_cloudflared", side_effect=lambda g=None: started_gens.append(g)), \
+                mock.patch.object(server, "TUNNEL_SSH_HOST", ""):
+            server.apply_upload_mode("tunnel")
+            stale_gen = server._tunnel_gen - 1
+            server.start_tunnel(stale_gen)
+            assert stale_gen not in started_gens
+            server.apply_upload_mode("direct")
+            assert server.STATE["tunnel"] == "direct"
 
 
 if __name__ == "__main__":

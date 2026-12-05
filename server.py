@@ -61,6 +61,7 @@ _clients_lock = threading.Lock()
 _tunnel_proc = None
 _tunnel_stop = threading.Event()
 _tunnel_lock = threading.Lock()
+_tunnel_gen = 0
 
 
 def stop_tunnel():
@@ -272,19 +273,26 @@ TUNNEL_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 TUNNEL_KNOWN_HOSTS = str(ROOT / ".ssh_known_hosts")
 
 
-def start_tunnel():
+def start_tunnel(gen=None):
     """Open the public tunnel: reverse SSH to the VPS when configured, else cloudflared."""
-    _tunnel_stop.clear()
+    with _tunnel_lock:
+        if gen is not None and gen != _tunnel_gen:
+            return
+        if gen is None:
+            _tunnel_stop.clear()
+            gen = _tunnel_gen
     if TUNNEL_SSH_HOST:
-        start_ssh_tunnel()
+        start_ssh_tunnel(gen)
     else:
-        start_cloudflared()
+        start_cloudflared(gen)
 
 
 def apply_upload_mode(mode):
     """Switch live between 'direct' (no tunnel) and 'tunnel' (cloudflared / SSH)."""
+    global _tunnel_gen
     with _tunnel_lock:
         if mode == "direct":
+            _tunnel_gen += 1
             stop_tunnel()
             PIDFILE.write_text(json.dumps({"server": os.getpid()}))
             STATE["public_base"] = ""
@@ -293,12 +301,15 @@ def apply_upload_mode(mode):
         else:
             if STATE["tunnel"] in ("up", "starting"):
                 return
+            _tunnel_gen += 1
+            gen = _tunnel_gen
+            _tunnel_stop.clear()
             STATE["public_base"] = ""
             STATE["tunnel"] = "starting"
-            threading.Thread(target=start_tunnel, daemon=True).start()
+            threading.Thread(target=start_tunnel, args=(gen,), daemon=True).start()
 
 
-def start_ssh_tunnel():
+def start_ssh_tunnel(gen=None):
     """Hold an `ssh -R` to the VPS so it serves uploads/ over HTTPS, reconnecting on drop.
 
     IdentitiesOnly=yes is load-bearing: without it ssh offers other identities first, the
@@ -320,7 +331,7 @@ def start_ssh_tunnel():
     def run():
         global _tunnel_proc
         backoff = 2
-        while not _tunnel_stop.is_set():
+        while not _tunnel_stop.is_set() and (gen is None or gen == _tunnel_gen):
             proc = subprocess.Popen(
                 [exe, "-i", TUNNEL_SSH_KEY,
                  "-o", "IdentitiesOnly=yes",
@@ -334,12 +345,18 @@ def start_ssh_tunnel():
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
             )
-            _tunnel_proc = proc
-            PIDFILE.write_text(json.dumps({"server": os.getpid(), "ssh": proc.pid}))
+            with _tunnel_lock:
+                if _tunnel_stop.is_set() or (gen is not None and gen != _tunnel_gen):
+                    proc.terminate()
+                    return
+                _tunnel_proc = proc
+                PIDFILE.write_text(json.dumps({"server": os.getpid(), "ssh": proc.pid}))
 
             def mark_up(p=proc):
                 # ssh -N is silent on success; call it up once it survives a few seconds.
                 if _tunnel_stop.wait(4) or p.poll() is not None:
+                    return
+                if gen is not None and gen != _tunnel_gen:
                     return
                 STATE["public_base"], STATE["tunnel"] = base, "up"
                 log("sys", f"tunnel up: {base}")
@@ -348,7 +365,7 @@ def start_ssh_tunnel():
             started = time.time()
             out = [line.rstrip() for line in proc.stdout]
             proc.wait()
-            if _tunnel_stop.is_set():
+            if _tunnel_stop.is_set() or (gen is not None and gen != _tunnel_gen):
                 break
             STATE["tunnel"], STATE["public_base"] = "down", ""
             if time.time() - started > 10:
@@ -361,7 +378,7 @@ def start_ssh_tunnel():
     threading.Thread(target=run, daemon=True).start()
 
 
-def start_cloudflared():
+def start_cloudflared(gen=None):
     exe = shutil.which("cloudflared")
     if not exe:
         STATE["tunnel"] = "missing"
@@ -376,18 +393,24 @@ def start_cloudflared():
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
     )
-    _tunnel_proc = proc
-    # Windows does not kill children with the parent. An orphaned tunnel keeps serving
-    # uploads/ to the internet after this process is gone, so record the pid for stop.bat
-    # and tear it down on any clean exit.
-    PIDFILE.write_text(json.dumps({"server": os.getpid(), "cloudflared": proc.pid}))
+    with _tunnel_lock:
+        if _tunnel_stop.is_set() or (gen is not None and gen != _tunnel_gen):
+            proc.terminate()
+            return
+        _tunnel_proc = proc
+        # Windows does not kill children with the parent. An orphaned tunnel keeps serving
+        # uploads/ to the internet after this process is gone, so record the pid for stop.bat
+        # and tear it down on any clean exit.
+        PIDFILE.write_text(json.dumps({"server": os.getpid(), "cloudflared": proc.pid}))
     atexit.register(stop_tunnel)
 
     def reader():
         seen = {}
         for line in proc.stdout:
+            if gen is not None and gen != _tunnel_gen:
+                return
             tunnel_line(line, seen)
-        if _tunnel_proc is proc and not _tunnel_stop.is_set():
+        if _tunnel_proc is proc and not _tunnel_stop.is_set() and (gen is None or gen == _tunnel_gen):
             STATE["tunnel"] = "down"
             log("warn", "cloudflared exited")
 
@@ -510,7 +533,10 @@ def _cache_get(slot, path):
 
 
 def _cache_put(slot, path, value):
-    st = path.stat()
+    try:
+        st = path.stat()
+    except OSError:
+        return value
     ckey = (slot, path.name, st.st_size, st.st_mtime_ns)
     with _direct_cache_lock:
         if len(_direct_cache) >= 256:
@@ -532,55 +558,59 @@ def _raw_b64(path):
     return base64.b64encode(path.read_bytes()).decode("ascii")
 
 
+class _AuthError(ValueError):
+    """Provider auth failure (401/403) that must surface rather than fall back to a third party."""
+
+
 def _fal_cdn_token(key, force=False):
-    """Fetch or return a cached fal CDN v3 upload token."""
+    """Fetch or return a cached fal CDN v3 upload token (serialized to avoid thundering herd)."""
     with _fal_token_lock:
         if (not force and _fal_token["key"] == key and _fal_token["token"]
                 and _fal_token["expires"] > time.time() + 60):
             return dict(_fal_token)
-    req = urllib.request.Request(
-        FAL_CDN_TOKEN_URL, data=b"{}", method="POST",
-        headers={"Authorization": f"Key {key}", "Accept": "application/json",
-                 "Content-Type": "application/json", "User-Agent": "pixel-slinger"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.loads(r.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:
-        detail = redact(e.read().decode("utf-8", "replace")[:300], key)
-        raise ValueError(f"fal CDN auth failed (HTTP {e.code}): {detail}") from e
-    except Exception as e:
-        raise ValueError(f"fal CDN auth failed: {redact(str(e), key)}") from e
-    token = data.get("token", "")
-    base_url = (data.get("base_url") or "https://v3.fal.media").rstrip("/")
-    token_type = data.get("token_type") or "Bearer"
-    if not token:
-        raise ValueError("fal CDN auth returned no token")
-    exp_raw = str(data.get("expires_at") or "")
-    try:
-        exp = datetime.fromisoformat(exp_raw.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        exp = time.time() + 300
-    info = {"key": key, "token": token, "token_type": token_type, "base_url": base_url, "expires": exp}
-    with _fal_token_lock:
+        req = urllib.request.Request(
+            FAL_CDN_TOKEN_URL, data=b"{}", method="POST",
+            headers={"Authorization": f"Key {key}", "Accept": "application/json",
+                     "Content-Type": "application/json", "User-Agent": "pixel-slinger"},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.loads(r.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            detail = redact(e.read().decode("utf-8", "replace")[:300], key)
+            cls = _AuthError if e.code in (401, 403) else ValueError
+            raise cls(f"fal CDN auth failed (HTTP {e.code}): {detail}") from e
+        except Exception as e:
+            raise ValueError(f"fal CDN auth failed: {redact(str(e), key)}") from e
+        token = data.get("token", "")
+        base_url = (data.get("base_url") or "https://v3.fal.media").rstrip("/")
+        token_type = data.get("token_type") or "Bearer"
+        if not token:
+            raise ValueError("fal CDN auth returned no token")
+        exp_raw = str(data.get("expires_at") or "")
+        try:
+            exp = datetime.fromisoformat(exp_raw.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            exp = time.time() + 300
+        info = {"key": key, "token": token, "token_type": token_type, "base_url": base_url, "expires": exp}
         _fal_token.update(info)
-    return info
+        return dict(info)
 
 
 def _upload_fal_cdn(path, mime):
-    """Upload a local file to fal's CDN v3 using FAL_KEY. Stdlib only; supports multipart >100 MB."""
+    """Upload a local file to fal's CDN v3 using FAL_KEY. Streams multipart chunks >100 MB."""
     key = fal_key()
     if not key:
         raise ValueError("FAL_KEY missing from .env")
     cached = _cache_get("fal", path)
     if cached:
         return cached
-    raw = path.read_bytes()
+    size = path.stat().st_size
     for attempt in range(2):
         tok = _fal_cdn_token(key, force=(attempt > 0))
         auth = f"{tok['token_type']} {tok['token']}"
         try:
-            if len(raw) > FAL_MULTIPART_THRESHOLD:
+            if size > FAL_MULTIPART_THRESHOLD:
                 init_req = urllib.request.Request(
                     f"{tok['base_url']}/files/upload/multipart", data=b"", method="POST",
                     headers={"Authorization": auth, "Accept": "application/json",
@@ -592,15 +622,21 @@ def _upload_fal_cdn(path, mime):
                 access_url = init["access_url"]
                 upload_id = init["uploadId"]
                 parts = []
-                for idx, off in enumerate(range(0, len(raw), FAL_MULTIPART_CHUNK), 1):
-                    chunk = raw[off:off + FAL_MULTIPART_CHUNK]
-                    preq = urllib.request.Request(
-                        f"{access_url}/multipart/{upload_id}/{idx}", data=chunk, method="PUT",
-                        headers={"Authorization": auth, "Content-Type": mime,
-                                 "Accept-Encoding": "identity", "User-Agent": "pixel-slinger"},
-                    )
-                    with urllib.request.urlopen(preq, timeout=180) as pr:
-                        parts.append({"partNumber": idx, "etag": pr.headers.get("etag", "")})
+                with open(path, "rb") as fh:
+                    idx = 1
+                    while True:
+                        chunk = fh.read(FAL_MULTIPART_CHUNK)
+                        if not chunk:
+                            break
+                        preq = urllib.request.Request(
+                            f"{access_url}/multipart/{upload_id}/{idx}", data=chunk, method="PUT",
+                            headers={"Authorization": auth, "Content-Type": mime,
+                                     "Accept-Encoding": "identity", "User-Agent": "pixel-slinger"},
+                        )
+                        with urllib.request.urlopen(preq, timeout=180) as pr:
+                            pr.read()
+                            parts.append({"partNumber": idx, "etag": pr.headers.get("etag", "")})
+                        idx += 1
                 creq = urllib.request.Request(
                     f"{access_url}/multipart/{upload_id}/complete",
                     data=json.dumps({"parts": parts}).encode(), method="POST",
@@ -612,7 +648,7 @@ def _upload_fal_cdn(path, mime):
                 url = access_url
             else:
                 req = urllib.request.Request(
-                    f"{tok['base_url']}/files/upload", data=raw, method="POST",
+                    f"{tok['base_url']}/files/upload", data=path.read_bytes(), method="POST",
                     headers={"Authorization": auth, "Accept": "application/json",
                              "Content-Type": mime, "X-Fal-File-Name": path.name,
                              "User-Agent": "pixel-slinger"},
@@ -628,7 +664,8 @@ def _upload_fal_cdn(path, mime):
             if e.code == 401 and attempt == 0:
                 continue
             detail = redact(redact(e.read().decode("utf-8", "replace")[:300], key), tok["token"])
-            raise ValueError(f"fal CDN upload failed (HTTP {e.code}): {detail}") from e
+            cls = _AuthError if e.code in (401, 403) else ValueError
+            raise cls(f"fal CDN upload failed (HTTP {e.code}): {detail}") from e
         except Exception as e:
             msg = redact(redact(str(e), key), tok["token"])
             raise ValueError(f"fal CDN upload failed: {msg}") from e
@@ -672,15 +709,17 @@ def _upload_dashscope_oss(path, mime, model):
     except Exception as e:
         raise ValueError(f"QwenCloud upload policy failed: {redact(str(e), key)}") from e
     host, up_dir = pol.get("upload_host", ""), pol.get("upload_dir", "")
-    if not host or not up_dir:
-        raise ValueError("QwenCloud upload policy missing upload_host or upload_dir")
-    sig = str(pol.get("signature", ""))
+    ak, sig, policy_b64 = str(pol.get("oss_access_key_id", "")), str(pol.get("signature", "")), str(pol.get("policy", ""))
+    missing = [k for k, v in (("upload_host", host), ("upload_dir", up_dir),
+                              ("oss_access_key_id", ak), ("signature", sig), ("policy", policy_b64)) if not v]
+    if missing:
+        raise ValueError(f"QwenCloud upload policy missing required fields: {', '.join(missing)}")
     unique = f"{uuid.uuid4().hex[:8]}_{path.name}"
     obj_key = f"{str(up_dir).rstrip('/')}/{unique}"
     fields = [
-        ("OSSAccessKeyId", str(pol.get("oss_access_key_id", ""))),
+        ("OSSAccessKeyId", ak),
         ("Signature", sig),
-        ("policy", str(pol.get("policy", ""))),
+        ("policy", policy_b64),
         ("x-oss-object-acl", str(pol.get("x_oss_object_acl", "private"))),
         ("x-oss-forbid-overwrite", str(pol.get("x_oss_forbid_overwrite", "true")).lower()),
         ("key", obj_key),
@@ -739,10 +778,13 @@ def _upload_freeimage(path, mime):
 
 
 def _upload_public_image_or_media(path, mime, label):
-    """Host a local file on fal CDN (if FAL_KEY is set), falling back to freeimage.host for images."""
+    """Host a local file on fal CDN (if FAL_KEY is set), falling back to freeimage.host for images
+    when fal CDN has a transient/server error (never on 401/403 auth errors)."""
     if fal_key():
         try:
             return _upload_fal_cdn(path, mime)
+        except _AuthError:
+            raise
         except ValueError as e:
             if mime.startswith("image/") and freeimage_key():
                 log("warn", f"fal CDN failed ({e}) - falling back to freeimage.host")
@@ -780,7 +822,7 @@ def prepare_call_media(url, body, extra_headers=None):
         mime = _sniff_mime(path, head)
         is_img = mime.startswith("image/")
         if is_gemini(url):
-            return None  # Gemini prep inlines base64 in index.html already
+            return _data_uri(path, mime)
         if is_kling(url):
             return _data_uri(path, mime) if is_img else _upload_public_image_or_media(path, mime, "Kling video/audio inputs")
         if is_ark(url):
@@ -1698,15 +1740,17 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(403, {"error": "open the page on this computer (or reload it) to "
                                              "change the configuration"})
         try:
-            prev_mode = None
             with _cfg_lock:
                 cfg = read_config()             # raises on a corrupt file: never overwrite one
                 prev_mode = cfg["uploadMode"]
                 if data is not None:
+                    # Preserve current uploadMode if an older cached tab omits the field.
+                    if isinstance(data, dict) and "uploadMode" not in data:
+                        data = dict(data, uploadMode=prev_mode)
                     cfg = check_config(data)
                     write_user_config(cfg, CONFIG)
-            if data is not None and cfg["uploadMode"] != prev_mode:
-                apply_upload_mode(cfg["uploadMode"])
+                    if cfg["uploadMode"] != prev_mode:
+                        apply_upload_mode(cfg["uploadMode"])
             return self._json(200, dict(cfg, maxScripts=MAX_SCRIPTS))
         except (OSError, ValueError) as e:
             return self._json(500 if isinstance(e, OSError) else 400, {"error": f"{CONFIG.name}: {e}"})
