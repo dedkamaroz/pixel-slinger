@@ -4,78 +4,51 @@ const html = fs.readFileSync(__dirname + "/index.html", "utf8").replace(/\r\n/g,
 // The dispatch handler now registers each job for the badges/gallery; stub those globals so
 // the sliced handler/renderService can run outside the page.
 Object.assign(globalThis,{jobStart:()=>({}),jobThumb:()=>{},renderJobsUI:()=>{},svcProvider:()=>null,JOBS:[]});
-const API = "https://apireq.enhancor.ai/api", ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const src = html.slice(html.indexOf("const AREAS"), html.indexOf("const GROUPS"));
-const { SERVICES, PUBLISHERS, ALL_GROUPS, geminiImageResults: imageResults } = eval(src + "\n({SERVICES,PUBLISHERS,ALL_GROUPS,geminiImageResults})");
+const API = "", ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
+const src = html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const SWITCH"));
+const { SERVICES, PUBLISHERS, GROUPS, geminiImageResults: imageResults } = eval(src + "\n({SERVICES,PUBLISHERS,GROUPS,geminiImageResults})");
 const {pVideoFields, pPrepareVideos} = new Function(
   html.slice(html.indexOf("const PSEL"), html.indexOf("// `apply` writes")) +
   "\nreturn {pVideoFields, pPrepareVideos};")();
 const models = [
-  ["nb21", "gemini-nano-banana-2.1", ["1K","2K","4K"], ["","MINIMAL","MEDIUM","HIGH"]],
-  ["nb2", "gemini-3.1-flash-image", ["512","1K","2K","4K"], ["","MINIMAL","HIGH"]],
-  ["nb2lite", "gemini-3.1-flash-lite-image", ["1K"], ["","MINIMAL","HIGH"]],
-  ["nbpro", "gemini-3-pro-image", ["1K","2K","4K"], null],
-  ["nb", "gemini-2.5-flash-image", null, null],
+  ["nb21", "gemini-nano-banana-2.1", ["1K","2K","4K"], "nb21"],
+  ["nb2", "gemini-3.1-flash-image", ["512","1K","2K","4K"], "nb2"],
+  ["nb2lite", "gemini-3.1-flash-lite-image", ["1K"], "nb2l"],
+  ["nbpro", "gemini-3-pro-image", ["1K","2K","4K"], "nbp"],
+  ["nb", "gemini-2.5-flash-image", null, "nb25"],
 ];
 const spec = (s,n) => s.fields.find(f => f[0] === n)?.[3];
-assert(ALL_GROUPS[0].items.some(([id]) => id === "pubGoogleImage"));
+assert(GROUPS[0].items.some(([id]) => id === "pubGoogleImage"));
 assert.deepStrictEqual(PUBLISHERS.pubGoogleImage.models.map(m => m[0]), models.map(m => m[0]));
-for (const [id, model, sizes, thinking] of models) {
+// Every Nano Banana form carries media controls only: the Pro set, on all five models.
+for (const [id, model, sizes, abbr] of models) {
   const s = SERVICES[id];
   assert.strictEqual(s.geminiImage, model);
-  for (const n of ["prompt","image","images","aspectRatio","seed",
-    ...(id === "nbpro" ? [] : ["responseModalities","candidateCount","temperature","topP","topK","maxOutputTokens","stopSequences","presencePenalty",
-      "frequencyPenalty","systemInstruction","safetySettings","generationConfig","requestOptions","history"])])
-    assert(spec(s,n), `${id} missing ${n}`);
+  assert.strictEqual(s.abbr, abbr);
+  assert.deepStrictEqual(s.fields.map(f=>f[0]), ["prompt","time_of_day","location","expression","wardrobe",
+    "image","images","aspectRatio",...(sizes ? ["imageSize"] : []),"seed"], `${id} fields`);
   assert.deepStrictEqual(spec(s,"imageSize")?.opts, sizes || undefined);
-  assert.deepStrictEqual(spec(s,"thinkingLevel")?.opts, thinking || undefined);
-  s.fields.forEach(([n,t,,o]) => { if (t === "select") assert(o.opts.includes(o.def), `${id}.${n} default`); });
+  assert.strictEqual(spec(s,"aspectRatio").def, "9:16");
+  if (sizes) assert.strictEqual(spec(s,"imageSize").def, sizes.includes("2K") ? "2K" : sizes[0]);
+  s.fields.forEach(([n,t,,o]) => { if (t === "select" && !o.variable) assert(o.opts.includes(o.def), `${id}.${n} default`); });
   const b = {prompt:"Make it blue", image:{inlineData:{mimeType:"image/png",data:"AA=="}},
     images:[{inlineData:{mimeType:"image/jpeg",data:"AQ=="}}], aspectRatio:"9:16", seed:0,
-    temperature:0, topP:0.9, responseModalities:"TEXT,IMAGE", systemInstruction:"Keep texture",
-    safetySettings:[], history:[{role:"model",parts:[{text:"previous",thoughtSignature:"sig"}]}],
-    generationConfig:{stopSequences:["END"]}, requestOptions:{labels:{test:"yes"}}};
+    candidateCount:4, responseModalities:"TEXT,IMAGE", temperature:1};
   s.shape(b);
-  assert.strictEqual(b.contents[1].parts[0].inlineData.data,"AA==");
-  assert.strictEqual(b.contents[1].parts[1].inlineData.data,"AQ==");
-  assert.deepStrictEqual(b.contents[1].parts[2],{text:"Make it blue"});
-  assert.strictEqual(b.contents[0].parts[0].thoughtSignature,"sig");
-  assert.deepStrictEqual(b.generationConfig.imageConfig,{aspectRatio:"9:16"});
-  assert.strictEqual(b.generationConfig.seed,0);
-  assert.strictEqual(b.generationConfig.temperature,0);
-  assert.deepStrictEqual(b.generationConfig.responseModalities,id === "nbpro" ? ["IMAGE"] : ["TEXT","IMAGE"]);
-  assert.deepStrictEqual(b.generationConfig.stopSequences,["END"]);
-  assert.deepStrictEqual(b.systemInstruction,{parts:[{text:"Keep texture"}]});
-  assert.deepStrictEqual(b.labels,{test:"yes"});
-  assert(!("prompt" in b) && !("images" in b));
-  for (const bad of [{generationConfig:[]},{requestOptions:1},{history:{}},{safetySettings:{}}])
-    assert.throws(()=>s.shape({prompt:"x",...bad}), /JSON|array|object/);
+  assert.deepStrictEqual(b.contents.length, 1);
+  assert.strictEqual(b.contents[0].parts[0].inlineData.data,"AA==");
+  assert.strictEqual(b.contents[0].parts[1].inlineData.data,"AQ==");
+  assert.deepStrictEqual(b.contents[0].parts[2],{text:"Make it blue"});
+  assert.deepStrictEqual(b.generationConfig,{responseModalities:["IMAGE"],candidateCount:1,seed:0,
+    imageConfig:{aspectRatio:"9:16"},...(id === "nb" ? {} : {thinkingConfig:{includeThoughts:false}})},
+    `${id}: only media settings reach the wire, stale knobs are dropped`);
+  assert.deepStrictEqual(Object.keys(b).sort(), ["contents","generationConfig"]);
+  assert.throws(()=>s.shape({prompt:" "}), /prompt/);
 }
 const pro = SERVICES.nbpro;
-assert.deepStrictEqual(pro.fields.map(f=>f[0]), ["prompt","time_of_day","location","expression","wardrobe","image","images","aspectRatio","imageSize",
-  "seed"]);
-assert.deepStrictEqual(["aspectRatio","imageSize"].map(n=>spec(pro,n).def),
-  ["9:16","2K"]);
 const proDefaults = Object.fromEntries(pro.fields.filter(f=>f[3].def !== undefined && f[3].def !== "").map(f=>[f[0],f[3].def]));
 pro.shape(Object.assign(proDefaults,{prompt:"Edit"}));
 assert.deepStrictEqual(proDefaults.generationConfig.imageConfig,{aspectRatio:"9:16",imageSize:"2K"});
-assert.deepStrictEqual(proDefaults.generationConfig.responseModalities,["IMAGE"]);
-assert.strictEqual(proDefaults.generationConfig.candidateCount,1);
-assert.strictEqual(proDefaults.generationConfig.thinkingConfig.includeThoughts,false);
-const stalePro = {prompt:"Edit",candidateCount:4,responseModalities:"TEXT,IMAGE",includeThoughts:true};
-pro.shape(stalePro);
-assert.strictEqual(stalePro.generationConfig.candidateCount,1);
-assert.deepStrictEqual(stalePro.generationConfig.responseModalities,["IMAGE"]);
-assert.strictEqual(stalePro.generationConfig.thinkingConfig.includeThoughts,false);
-for (const [id] of models.filter(([id])=>id!=="nbpro")) {
-  assert.strictEqual(spec(SERVICES[id],"aspectRatio").def,"");
-  assert.strictEqual(spec(SERVICES[id],"responseModalities").def,"TEXT,IMAGE");
-  assert.strictEqual(spec(SERVICES[id],"candidateCount").def,"");
-}
-const shape = b => { SERVICES.nb21.shape(b); return b; };
-assert.deepStrictEqual(shape({prompt:"x", includeThoughts:false, thinkingLevel:"HIGH"}).generationConfig.thinkingConfig,
-  {includeThoughts:false,thinkingLevel:"HIGH"});
-assert.deepStrictEqual(shape({prompt:"x"}).generationConfig.responseModalities,["TEXT","IMAGE"]);
 const response = {candidates:[{content:{parts:[{thought:true,inlineData:{mimeType:"image/png",data:"thought"}},
   {text:"Done"},{inlineData:{mimeType:"image/png",data:"AA=="}}]}}]};
 assert.deepStrictEqual(imageResults(response),["data:image/png;base64,AA=="]);
@@ -136,7 +109,7 @@ assert.deepStrictEqual(imageResults({candidates:[{content:{parts:[{inlineData:{m
     const svc = {fal:"image/model", fields:[["image_url","file","Source image",{}]],
       results: j=>j.images};
     let submissions=0;
-    await run(svc,{image_url:image},{},status,{},noOp,async (url,body,opts)=>{
+    await run(svc,{image_url:image},{},status,{},noOp,async (url,body,opts={})=>{
         if (opts.method !== "GET") {
           assert.strictEqual(body.image_url,image);
           return {ok:true,json:{request_id:++submissions,status_url:"status",response_url:"result"}};
@@ -165,7 +138,7 @@ assert.deepStrictEqual(imageResults({candidates:[{content:{parts:[{inlineData:{m
   await assert.rejects(()=>prep({images:Array(15).fill("x")}),/14/);
   const badPrep = new Function("geminiBytes",prepSrc+";return geminiImagePrep;")(async()=>({mime:"video/mp4",b64:"AA=="}));
   await assert.rejects(()=>badPrep({image:"x"}),/PNG/);
-  assert.throws(()=>shape({prompt:"x",images:[{inlineData:{data:"x".repeat(20000000)}}]}),/20 MB/);
+  assert.throws(()=>SERVICES.nb21.shape({prompt:"x",images:[{inlineData:{data:"x".repeat(20000000)}}]}),/20 MB/);
   const nodes=[];
   const document={createElement:tag=>{const el={tag,attrs:{},setAttribute(k,v){this.attrs[k]=v;},append(){}};nodes.push(el);return el;}};
   const info=new Function("document","API","ARK",src+";return showGeminiImageInfo;")(document,API,ARK);

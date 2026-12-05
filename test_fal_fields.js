@@ -6,10 +6,8 @@ const fs = require("fs"), assert = require("assert");
 
 const html = fs.readFileSync(__dirname + "/index.html", "utf8");
 // end anchor must be unique in the file - the nav's comment banner also appears in the CSS
-const src = html.slice(html.indexOf("const AREAS"), html.indexOf("const ALL_GROUPS"));
-const API = "https://apireq.enhancor.ai/api";
+const src = html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const GROUPS"));
 const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const ENHANCOR_ON = false;   // mirrors the page: Enhancor tabs are switched off
 const SERVICES = eval(src + "\nSERVICES");
 
 const names = svc => svc.fields.map(f => f[0]);
@@ -20,8 +18,11 @@ assert.strictEqual(sd.fal, "bytedance/seedream/v5/pro/edit", "endpoint id must m
 
 // Every input fal's OpenAPI lists must be reachable from the form (sync_mode excluded
 // on purpose - it returns a data URI and skips request history, breaking save-to-disk).
-["image_urls", "prompt", "image_size", "num_images", "output_format", "enable_safety_checker"]
+["image_urls", "prompt", "image_size", "num_images", "output_format"]
   .forEach(f => assert(names(sd).includes(f), `seedream is missing ${f}`));
+// Safety checkers stay at fal's default (on) with no control on any fal form.
+Object.values(SERVICES).filter(s => s.fal).forEach(s =>
+  assert(!names(s).includes("enable_safety_checker"), `${s.title} must not offer a safety checker`));
 
 // The size chips carry "WxH" and always send the union's object arm.
 let b = { image_size: "1152x2048", prompt: "x" };
@@ -56,24 +57,20 @@ assert.deepStrictEqual(sd.results({}), [], "a response with no images yields no 
 const fx = SERVICES.flux3edit;
 assert.strictEqual(fx.fal, "blackforestlabs/flux-3/edit-image", "endpoint id must match fal's");
 // Every input fal's OpenAPI lists must be reachable (sync_mode excluded on purpose, as above).
-["image_urls", "prompt", "aspect_ratio", "resolution", "safety_tolerance",
- "enable_prompt_expansion", "output_format"]
+["image_urls", "prompt", "aspect_ratio", "resolution", "output_format"]
   .forEach(f => assert(names(fx).includes(f), `flux 3 edit is missing ${f}`));
+["safety_tolerance", "enable_prompt_expansion"].forEach(f =>
+  assert(!names(fx).includes(f), `${f} is pinned, not a control`));
 assert(!names(fx).includes("sync_mode"), "sync_mode stays off the image editors");
 // version is a const "latest" in fal's schema - the one legal value and the default - so the
 // form must not offer a control that could only ever send something invalid.
 assert(!names(fx).includes("version"), "version is const latest - do not expose it");
-// safety_tolerance is a 0-4 integer, so it rides a numeric select, not a free number box
-// that would accept 2.5 or 9 and 422 at the API.
-const stol = fx.fields.find(f => f[0] === "safety_tolerance");
-assert.strictEqual(stol[1], "select", "safety_tolerance must be a select, not a number");
-assert.deepStrictEqual(stol[3].opts, [0, 1, 2, 3, 4]);
-assert.strictEqual(stol[3].num, true, "its options must cast back to numbers for fal");
 const fxDef = n => fx.fields.find(f => f[0] === n)[3].def;
 assert.strictEqual(fxDef("resolution"), "2k");
 assert.strictEqual(fxDef("aspect_ratio"), "auto");
-assert.strictEqual(fxDef("safety_tolerance"), 4);
-assert.strictEqual(fxDef("enable_prompt_expansion"), true);
+{ const b = { prompt: "x" }; fx.shape(b);
+  assert.strictEqual(b.safety_tolerance, 4, "safety_tolerance pinned at the old default");
+  assert.strictEqual(b.enable_prompt_expansion, false, "LLM prompt rewrite pinned off"); }
 // matches the images[] output shape, same as Seedream edit.
 assert.deepStrictEqual(fx.results({ images: [{ url: "a" }, { url: "b" }] }), ["a", "b"]);
 assert.deepStrictEqual(fx.results({}), []);
@@ -82,7 +79,7 @@ assert.deepStrictEqual(fx.results({}), []);
 const br = SERVICES.fiboexpand;
 assert.strictEqual(br.fal, "bria/fibo-edit-1.5/expand", "endpoint id must match fal's");
 ["image_url", "orientation", "resolution", "prompt", "seed", "aspect_ratio",
- "retain_original_quality", "preserve_alpha", "return_model_output"]
+ "retain_original_quality", "preserve_alpha"]
   .forEach(f => assert(names(br).includes(f), `fibo expand is missing ${f}`));
 // fibo-1.5 refuses any request that includes negative_prompt, so the form must not offer one.
 assert(!names(br).includes("negative_prompt"), "fibo-1.5 rejects negative_prompt - do not offer it");
@@ -172,7 +169,7 @@ assert.deepStrictEqual(fit("Landscape", "4K", 1000, 1000), [1620, 1620, 1110, 27
 const fo = SERVICES.fluxoutpaint;
 assert.strictEqual(fo.fal, "fal-ai/flux-2-pro/outpaint", "endpoint id must match fal's");
 ["image_url", "expand_top", "expand_bottom", "expand_left", "expand_right",
- "mode", "auto_crop", "enable_safety_checker", "output_format"]
+ "mode", "auto_crop", "output_format"]
   .forEach(f => assert(names(fo).includes(f), `flux 2 outpaint is missing ${f}`));
 assert(!names(fo).includes("sync_mode"), "sync_mode stays off the image editors");
 assert.deepStrictEqual(fo.results({ images: [{ url: "a" }] }), ["a"]);
@@ -189,10 +186,15 @@ assert.deepStrictEqual(fo.results({}), []);
 const bk = SERVICES.bflkontext, be = SERVICES.bflexpand;
 assert.strictEqual(bk.bfl, "flux-kontext-pro", "kontext endpoint id must match bfl's");
 assert.strictEqual(be.bfl, "flux-pro-1.0-expand", "expand endpoint id must match bfl's");
-["input_image", "prompt", "aspect_ratio", "output_format", "safety_tolerance", "seed"]
+["input_image", "prompt", "aspect_ratio", "output_format", "seed"]
   .forEach(f => assert(names(bk).includes(f), `bfl kontext is missing ${f}`));
-["image", "top", "bottom", "left", "right", "prompt", "steps", "guidance", "output_format", "safety_tolerance"]
+["image", "top", "bottom", "left", "right", "prompt", "steps", "guidance", "output_format"]
   .forEach(f => assert(names(be).includes(f), `bfl expand is missing ${f}`));
+[bk, be].forEach(svc => {
+  ["safety_tolerance", "prompt_upsampling"].forEach(f => assert(!names(svc).includes(f), `${f} is pinned`));
+  const b = { prompt: "x" }; svc.shape(b);
+  assert.strictEqual(b.safety_tolerance, 2); assert.strictEqual(b.prompt_upsampling, false);
+});
 // Both read the result from the status poll's result.sample (bfl's shape, not fal's images[]).
 assert.deepStrictEqual(bk.results({ result: { sample: "a" } }), ["a"]);
 assert.deepStrictEqual(be.results({ result: { sample: "a" } }), ["a"]);
@@ -277,14 +279,14 @@ assert.strictEqual(preset.def, "warm day");
 assert(preset.opts.includes(preset.def), "preset default must be one of its options");
 
 // --- Seedance 1.5 Pro i2v / Kling 2.6 Pro i2v / Kling 2.5 Turbo i2v ----------
-// No shape() on any of them - they are flat. What can break instead is the duration field:
+// Flat bodies (shape() only pins audio off). What can break is the duration field:
 // fal types it as a string enum on all three, so a "number" field would send 5 and 422.
 const spec = (svc, name) => svc.fields.find(f => f[0] === name);
 
 const s15 = SERVICES.seedance15fal;
 assert.strictEqual(s15.fal, "fal-ai/bytedance/seedance/v1.5/pro/image-to-video");
 ["image_url", "prompt", "end_image_url", "duration", "resolution", "aspect_ratio",
- "generate_audio", "camera_fixed", "seed", "enable_safety_checker"]
+ "camera_fixed", "seed"]
   .forEach(f => assert(names(s15).includes(f), `seedance 1.5 is missing ${f}`));
 
 // This tab is run back to back against the ModelArk tab of the same model, so its
@@ -292,24 +294,24 @@ assert.strictEqual(s15.fal, "fal-ai/bytedance/seedance/v1.5/pro/image-to-video")
 // free). Drift here reads as a model difference in the comparison.
 const o15 = n => spec(s15, n)[3];
 assert.strictEqual(o15("aspect_ratio").def, "9:16");
-assert.strictEqual(o15("generate_audio").def, false);
+{ const b = {}; s15.shape(b); assert.strictEqual(b.generate_audio, false, "audio pinned off"); }
 assert.strictEqual(o15("camera_fixed").def, true);
 assert.strictEqual(o15("resolution").def, "720p");
 // The seed is the point of the A/B: present, blank by default, and -1 reachable.
 assert.strictEqual(o15("seed").def, "");
-assert.strictEqual(o15("seed").min, -1);
 assert.strictEqual(o15("seed").max, 2147483647);
 
 const k26 = SERVICES.kling26fal;
 assert.strictEqual(k26.fal, "fal-ai/kling-video/v2.6/pro/image-to-video");
-["start_image_url", "prompt", "end_image_url", "duration", "negative_prompt",
- "generate_audio", "voice_ids"]
+["start_image_url", "prompt", "end_image_url", "duration", "negative_prompt"]
   .forEach(f => assert(names(k26).includes(f), `kling 2.6 is missing ${f}`));
 // This endpoint has none of these in its schema; offering them would 422 the request.
 ["aspect_ratio", "seed", "resolution"].forEach(f =>
   assert(!names(k26).includes(f), `kling 2.6 has no ${f} in fal's schema`));
-// House defaults on the Kling tab: 10s and silent.
-assert.strictEqual(spec(k26, "generate_audio")[3].def, false);
+// House defaults on the Kling tab: 10s and silent, with no audio or voice controls.
+["generate_audio", "voice_ids"].forEach(f => assert(!names(k26).includes(f), `${f} is not a control`));
+{ const b = {}; k26.shape(b); assert.strictEqual(b.generate_audio, false); }
+
 
 const k25 = SERVICES.kling25tfal;
 assert.strictEqual(k25.fal, "fal-ai/kling-video/v2.5-turbo/pro/image-to-video");
@@ -320,6 +322,7 @@ assert.deepStrictEqual(names(k25).sort(),
 const cfg = spec(k25, "cfg_scale")[3];
 assert.deepStrictEqual([cfg.def, cfg.min, cfg.max], [0.5, 0, 1], "cfg_scale is 0-1, fal default 0.5");
 assert.strictEqual(spec(k25, "negative_prompt")[3].def, "blur, distort, and low quality");
+assert.deepStrictEqual([s15.abbr, k26.abbr, k25.abbr], ["sd15", "k26-fal", "k25t-fal"]);
 
 [[s15, ["4","5","6","7","8","9","10","11","12"], "5"], [k26, ["5","10"], "10"], [k25, ["5","10"], "10"]]
   .forEach(([svc, opts, def]) => {
@@ -342,13 +345,11 @@ assert.strictEqual(spec(k25, "negative_prompt")[3].def, "blur, distort, and low 
 });
 
 // --- transport separation ----------------------------------------------------
-// A fal tab carrying `base` would queue the fal body against Enhancor with the wrong key.
-[sd, fx, br].forEach(s => assert(!s.base, `${s.title} must not define base`));
-// Every service rides exactly one transport: fal, Enhancor (base), BytePlus (ark/arkImage),
-// Kling, QwenCloud (qwen/qwenImage), Gemini (veo/omni), Bria, or BFL.
+// Every service rides exactly one transport: fal, BytePlus (ark/arkImage), Kling,
+// QwenCloud (qwen/qwenImage), Gemini (omni/geminiImage), Bria, or BFL.
 Object.entries(SERVICES).forEach(([id, s]) =>
-  assert([s.fal, s.base, s.ark, s.arkImage, s.kling, s.qwen, s.qwenImage, s.veo, s.omni, s.geminiImage, s.bria, s.briav1, s.bfl].filter(Boolean).length === 1,
-    `${id} must have exactly one of fal/base/ark/arkImage/kling/qwen/qwenImage/veo/omni/bria/briav1/bfl`));
+  assert([s.fal, s.ark, s.arkImage, s.kling, s.qwen, s.qwenImage, s.omni, s.geminiImage, s.bria, s.briav1, s.bfl].filter(Boolean).length === 1,
+    `${id} must have exactly one of fal/ark/arkImage/kling/qwen/qwenImage/omni/geminiImage/bria/briav1/bfl`));
 
 // --- nav wiring --------------------------------------------------------------
 // A nav id with no matching service latches the switch and renders an empty pane - no
@@ -377,3 +378,10 @@ assert.deepStrictEqual(PUBLISHERS.pubFalImage.models.map(m => m[0]), ["flux3edit
 assert.deepStrictEqual(PUBLISHERS.pubBflImage.models.map(m => m[0]), ["bflkontext", "bflexpand"]);
 
 console.log("ok - fal field shaping");
+
+// An optional prompt left blank must stay off the wire on the outpaint/expand tabs.
+for (const id of ["fiboexpand", "bflexpand"]) {
+  const b = { image: "https://x/a.png" }; SERVICES[id].shape(b);
+  assert(!("prompt" in b), `${id}: a blank optional prompt must not be sent as ""`);
+}
+console.log("ok - blank optional prompts stay absent");

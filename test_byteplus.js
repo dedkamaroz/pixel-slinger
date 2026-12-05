@@ -1,14 +1,11 @@
-// node test_byteplus.js - offline check of the BytePlus ModelArk tabs and of the
-// Enhancor kill switch. Two things can go wrong silently here: a body that reaches
-// ModelArk in the wrong shape (media has to move out of the form's flat fields and
-// into `content`), and an Enhancor tab surviving in the nav after the switch is off.
+// node test_byteplus.js - offline check of the BytePlus ModelArk tabs. What can go wrong
+// silently here is a body that reaches ModelArk in the wrong shape (media has to move out
+// of the form's flat fields and into `content`), or a pinned-off setting left to default on.
 const fs = require("fs"), assert = require("assert");
 
 const html = fs.readFileSync(__dirname + "/index.html", "utf8");
-const API = "https://apireq.enhancor.ai/api";
 const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const ENHANCOR_ON = false;   // mirrors the page
-const src = html.slice(html.indexOf("const AREAS"), html.indexOf("const SWITCH"));
+const src = html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const SWITCH"));
 const { SERVICES, GROUPS, PUBLISHERS, arkShape } =
   eval(src + "\n({SERVICES, GROUPS, PUBLISHERS, arkShape})");
 
@@ -26,7 +23,6 @@ const ids = {
   bpsd20mini: "dreamina-seedance-2-0-mini-260615",
   bpsd20: "dreamina-seedance-2-0-260128",
   bpsd20fast: "dreamina-seedance-2-0-fast-260128",
-  bpsd15pro: "seedance-1-5-pro-251215",
 };
 Object.entries(ids).forEach(([id, model]) =>
   assert.strictEqual(SERVICES[id].model, model, `${id} model id`));
@@ -77,39 +73,30 @@ const has = (id, field) => SERVICES[id].fields.some(f => f[0] === field);
 assert.deepStrictEqual(opt("bpsd20", "resolution").opts, ["480p", "720p", "1080p", "4k"]);
 ["bpsd20fast", "bpsd20mini", "bpsd25"].forEach(id =>
   assert.deepStrictEqual(opt(id, "resolution").opts, ["480p", "720p"], `${id} tops out at 720p`));
-assert.deepStrictEqual(opt("bpsd15pro", "resolution").opts, ["480p", "720p", "1080p"]);
 assert.strictEqual(opt("bpsd25", "duration").max, 30, "2.5 runs to 30s");
 assert.strictEqual(opt("bpsd25", "duration").min, -1, "-1 is auto, and is what edits require");
 assert.strictEqual(opt("bpsd20", "duration").max, 15);
-assert.strictEqual(opt("bpsd15pro", "duration").max, 12);
 // The 4k caveat belongs to resolution, not to duration.
 assert.match(opt("bpsd20", "resolution").hint, /4k/);
 assert(!/4k/.test(opt("bpsd20", "duration").hint || ""), "duration hint must not carry it");
 
-// --- fields the model does not accept ----------------------------------------
-// 1.5-pro takes a first and an optional last frame and nothing else: reference lists are
-// mutually exclusive with the frames on that model, so offering them invites a rejection.
-["images", "videos", "audios"].forEach(f =>
-  assert(!has("bpsd15pro", f), `1.5-pro has no ${f} input`));
-["first_frame_image", "last_frame_image", "prompt", "resolution", "ratio", "duration",
- "generate_audio", "watermark", "seed"].forEach(f =>
-  assert(has("bpsd15pro", f), `1.5-pro still needs ${f}`));
-// The 2.x models keep the full multimodal envelope.
-["bpsd25", "bpsd20", "bpsd20fast", "bpsd20mini"].forEach(id =>
+// --- inputs and pinned settings --------------------------------------------------
+// Every 2.x model keeps the full multimodal envelope; audio and watermark have no control
+// and are sent as false, since both platform defaults go the other way.
+["bpsd25", "bpsd20", "bpsd20fast", "bpsd20mini"].forEach(id => {
   ["images", "videos", "audios", "first_frame_image"].forEach(f =>
-    assert(has(id, f), `${id} needs ${f}`)));
-
-// --- the 1.5-pro A/B pair ----------------------------------------------------
-// The two 1.5-pro tabs (ModelArk and fal) are run back to back on identical settings,
-// so every shared default has to agree. A silent drift here reads as a model difference.
-assert(has("bpsd15pro", "camera_fixed"), "1.5-pro is the tab that carries camera_fixed");
-["bpsd25", "bpsd20", "bpsd20fast", "bpsd20mini"].forEach(id =>
-  assert(!has(id, "camera_fixed"),
-    `${id} has no confirmed camera_fixed - ModelArk ignores unknown fields silently`));
-assert.strictEqual(opt("bpsd15pro", "camera_fixed").def, true);
-assert.strictEqual(opt("bpsd15pro", "generate_audio").def, false);
-["bpsd25", "bpsd20", "bpsd20fast", "bpsd20mini"].forEach(id =>
-  assert.strictEqual(opt(id, "generate_audio").def, true, `${id} keeps audio on`));
+    assert(has(id, f), `${id} needs ${f}`));
+  ["generate_audio", "watermark", "camera_fixed"].forEach(f =>
+    assert(!has(id, f), `${id} must not offer ${f}`));
+  const b = { prompt: "x" };
+  SERVICES[id].shape(b);
+  assert.strictEqual(b.generate_audio, false, `${id} audio pinned off`);
+  assert.strictEqual(b.watermark, false, `${id} watermark pinned off`);
+  assert(Array.isArray(b.content), `${id} still shapes the content array`);
+});
+assert.deepStrictEqual(["bpsd25","bpsd20","bpsd20fast","bpsd20mini"].map(id => SERVICES[id].abbr),
+  ["se25","se20","se20f","se20m"], "Seedance output codes");
+assert(!SERVICES.bpsd15pro, "Seedance 1.5 is no longer on BytePlus");
 
 // --- seedream size -----------------------------------------------------------
 // Two rows of chips - aspect ratio, then the three resolutions Seedream documents for it.
@@ -157,22 +144,15 @@ const imageNav = GROUPS.find(g => g.label === "IMAGE EDITORS").items.map(([id]) 
 assert(imageNav.includes("pubBytedance"), "the Bytedance page must be in the image nav");
 assert(!imageNav.includes("sd5pro"), "the standalone 5.0 tab is gone, folded into the page");
 
-// --- the Enhancor switch -----------------------------------------------------
-// Off means unreachable: neither a nav entry nor a model behind a publisher page's
-// drop-down may point at a tab that posts to Enhancor.
+// --- nav reachability ---------------------------------------------------------
 const navIds = GROUPS.flatMap(g => g.items.flatMap(([id]) =>
   PUBLISHERS[id] ? PUBLISHERS[id].models.map(([m]) => m) : [id]));
-navIds.forEach(id => assert(!SERVICES[id].base, `${id} posts to Enhancor and must be hidden`));
-assert(!GROUPS.some(g => g.label === "PORTRAIT ENHANCORS"),
-  "a group with only Enhancor tabs must drop out of the nav entirely");
+navIds.forEach(id => assert(SERVICES[id], `${id} is in the nav but has no service`));
 assert(GROUPS.some(g => g.label === "GALLERY"), "GALLERY has no items by design and must stay");
-// The tabs still exist - this is a switch, not a deletion.
-["skin", "portrait", "kora", "seedance25"].forEach(id =>
-  assert(SERVICES[id], `${id} must still be defined, ready for ENHANCOR_ON = true`));
 Object.keys(ids).forEach(id => assert(navIds.includes(id), `${id} is not reachable from the nav`));
 // Every ModelArk video model sits behind the one BytePlus page rather than its own tab.
 assert.deepStrictEqual(PUBLISHERS.pubSeedance.models.map(m => m[0]).sort(),
   Object.keys(ids).filter(id => id !== "sd5pro").sort(),
   "the BytePlus page must list every ModelArk video model and nothing else");
 
-console.log(`ok - byteplus tabs (${Object.keys(ids).length} models) + enhancor switch off`);
+console.log(`ok - byteplus tabs (${Object.keys(ids).length} models)`);

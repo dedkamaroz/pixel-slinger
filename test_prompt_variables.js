@@ -5,7 +5,7 @@ const html = fs.readFileSync(__dirname + "/index.html","utf8").replace(/\r\n/g,"
 // sliced renderService can run outside the page.
 Object.assign(globalThis,{jobStart:()=>({}),jobThumb:()=>{},renderJobsUI:()=>{},svcProvider:()=>null,JOBS:[]});
 const API="https://api.example", ARK="https://ark.example";
-const SERVICES=eval(html.slice(html.indexOf("const AREAS"),html.indexOf("const GROUPS"))+"\nsetPromptVars({time_of_day:['morning','day','evening','night'],"
+const SERVICES=eval(html.slice(html.indexOf("/* ---------- field spec"),html.indexOf("const GROUPS"))+"\nsetPromptVars({time_of_day:['morning','day','evening','night'],"
   + "location:['living room','bedroom','kitchen','bathroom','dining room','hallway','backyard','office'],"
   + "expression:['bored','annoyed','impatient','happy','distracted'],wardrobe:['suit','hoodie']});SERVICES");
 const pro=SERVICES.nbpro;
@@ -38,7 +38,8 @@ for (const key of ["time_of_day","location","expression","wardrobe"]) assert(!(k
 assert.strictEqual(wire.generationConfig.candidateCount,1);
 // Prompt variables now ride on Nano Banana Pro plus both Seedream models, FLUX.1 Kontext,
 // and all three Qwen-Image models. Every other service must stay free of them.
-const VAR_MODELS=["nbpro","sd55pro","sd5pro","bflkontext","qwenimg30pro","qwenimg21pro","qwenimg21turbo"];
+// Every image model with a prompt carries the variables; video models do not.
+const VAR_MODELS=["nb21","nb2","nb2lite","nbpro","nb","sd55pro","sd5pro","seedream5edit","flux3edit","fiboexpand","bflkontext","bflexpand","qwenimg30pro","qwenimg21pro","qwenimg21turbo"];
 for (const id of VAR_MODELS) {
   const svc=SERVICES[id];
   assert(svc,`${id} missing`);
@@ -132,7 +133,7 @@ class Element {
   ta.value="discard unsaved text";ta.oninput();button("Load").onclick();
   assert.strictEqual(find("Prompt template").value,"Edited: "+template);
   assert(pro.promptText(ui.FORMS.nbpro).includes("Edited: At night,"));
-  ui.renderService("nb2");
+  ui.renderService("kling25tfal");
   assert(!find("Prompt preview"));assert(!find("Time of day"));assert(!hasLabelHelp());
   ui.renderService("nbpro");
   assert.strictEqual(find("Time of day").value,"night","selections survive switching models");

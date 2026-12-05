@@ -15,9 +15,9 @@ import server
 def test_load_env():
     with tempfile.TemporaryDirectory() as d:
         p = Path(d) / ".env"
-        p.write_text('# comment\n\nENHANCOR_API_KEY="sk-abc123"\nOTHER = plain \nBROKEN\n')
+        p.write_text('# comment\n\nFAL_KEY="sk-abc123"\nOTHER = plain \nBROKEN\n')
         env = server.load_env(p)
-        assert env == {"ENHANCOR_API_KEY": "sk-abc123", "OTHER": "plain"}, env
+        assert env == {"FAL_KEY": "sk-abc123", "OTHER": "plain"}, env
         assert server.load_env(Path(d) / "nope.env") == {}
 
 
@@ -28,11 +28,10 @@ def test_redact():
 
 
 def test_provider_routing():
-    """Auth is picked by hostname. Sending a fal body with the Enhancor key - or the
-    reverse - would leak one provider's credential to the other."""
+    """Auth is picked by hostname. Sending one provider's body with another's key would
+    leak that credential; an unknown host gets no key at all."""
     assert server.is_fal("https://queue.fal.run/bria/fibo-edit-1.5/expand")
     assert server.is_fal("https://fal.run/bytedance/seedream/v5/pro/edit")
-    assert not server.is_fal("https://apireq.enhancor.ai/api/kora/v1/queue")
     # a lookalike host must not match
     assert not server.is_fal("https://queue.fal.run.evil.example/x")
 
@@ -40,12 +39,13 @@ def test_provider_routing():
     assert secret == "Authorization" and headers["Authorization"].startswith("Key ")
     assert "x-api-key" not in headers
 
-    headers, _, secret = server.auth_for("https://apireq.enhancor.ai/api/kora/v1/queue")
-    assert secret == "x-api-key" and "Authorization" not in headers
+    headers, key, secret = server.auth_for("https://unknown.example/api/queue")
+    assert headers == {} and key == "" and secret is None
+    assert server.key_var("https://unknown.example/x") is None
 
     # BytePlus ModelArk: Bearer, and only on the account's own region host.
     ark = "https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks"
-    assert server.is_ark(ark) and not server.is_fal(ark) and not server.is_enhancor(ark)
+    assert server.is_ark(ark) and not server.is_fal(ark)
     assert not server.is_ark("https://ark.eu-west.bytepluses.com/api/v3/images/generations")
     assert not server.is_ark("https://ark.ap-southeast.bytepluses.com.evil.example/x")
     headers, _, secret = server.auth_for(ark)
@@ -58,14 +58,13 @@ def test_provider_routing():
     # task ids are regional, so the other host must not match either.
     kl = "https://api-singapore.klingai.com/image-to-video/kling-3.0"
     assert server.is_kling(kl)
-    assert not server.is_ark(kl) and not server.is_fal(kl) and not server.is_enhancor(kl)
+    assert not server.is_ark(kl) and not server.is_fal(kl)
     assert not server.is_kling("https://api.klingai.com/v1/videos/image2video")
     assert not server.is_kling("https://api-singapore.klingai.com.evil.example/x")
     headers, _, secret = server.auth_for(kl)
     assert secret == "Authorization" and headers["Authorization"].startswith("Bearer ")
     assert "x-api-key" not in headers
     assert server.key_var(kl) == "KLINGAI_API_KEY"
-    assert server.key_var("https://apireq.enhancor.ai/api/x") == "ENHANCOR_API_KEY"
 
     # QwenCloud: a third Bearer key, again told apart by exact hostname only.
     qw = "https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis"
@@ -118,25 +117,8 @@ def test_retarget_files():
     server.STATE["public_base"], server.STATE["tunnel"] = "", "off"
 
 
-def test_enhancor_switch():
-    """Off by default, and the page as served is what decides - the file on disk always
-    reads false so the offline tests can eval it without a server."""
-    on_disk = (server.ROOT / "index.html").read_text(encoding="utf-8")
-    assert server.ENHANCOR_FLAG + "false;" in on_disk, "the page must ship with the switch off"
-    orig = server.ENHANCOR_ON
-    try:
-        server.ENHANCOR_ON = False
-        assert server.ENHANCOR_FLAG + "false;" in server.page_html().decode()
-        server.ENHANCOR_ON = True
-        served = server.page_html().decode()
-        assert server.ENHANCOR_FLAG + "true;" in served
-        assert server.ENHANCOR_FLAG + "false;" not in served
-    finally:
-        server.ENHANCOR_ON = orig
-
-
 def test_http_roundtrip():
-    """Boot the real server, upload a file, hit it back over HTTP, fire a webhook."""
+    """Boot the real server, upload a file and hit it back over HTTP."""
     server.PORT = 8899
     server.UPLOADS.mkdir(exist_ok=True)
     srv = server.ThreadingHTTPServer(("127.0.0.1", 8899), server.Handler)
@@ -186,22 +168,18 @@ def test_http_roundtrip():
     except urllib.error.HTTPError as e:
         assert e.code == 403, e.code
 
-    hook = post("/webhook/tok123", {"request_id": "r1", "result": "http://x/y.png", "status": "success"})
-    assert hook["received"] is True
-    assert server.STATE["results"]["tok123"]["result"] == "http://x/y.png"
-
     with urllib.request.urlopen(base + "/api/results", timeout=5) as r:
-        assert "tok123" in json.loads(r.read())["results"]
+        assert "history" in json.loads(r.read())
+
+    # an unknown host is refused instead of being proxied with some provider's key
+    assert "not a known provider" in post("/api/call", {"url": "https://unknown.example/x"}).get("error", "")
 
     # relative urls are refused rather than silently proxied
     assert post("/api/call", {"url": "/etc/passwd"}).get("error")
 
-    # fal takes its callback as a query param, so the webhook keys must not be injected
-    # into a fal body - and with no FAL_KEY the call must abort rather than fall back
-    # to the Enhancor key.
+    # A provider call is proxied as-is: no keys are injected into the body.
     body = {"image_url": "https://example.invalid/a.png", "canvas_size": [100, 100]}
     res = post("/api/call", {"url": "https://queue.fal.run/bria/fibo-edit-1.5/expand", "body": body})
-    assert res["webhookToken"] is None, res
     assert "webhookUrl" not in body and "webhook_url" not in body, body
 
     Path(server.UPLOADS / up["name"]).unlink()

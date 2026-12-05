@@ -21,10 +21,9 @@ assert.deepStrictEqual(svcProvider({ qwen: "/v" }), ["qwen", "b-qwen"]);
 assert.deepStrictEqual(svcProvider({ qwenImage: "/v" }), ["qwen", "b-qwen"]);
 assert.deepStrictEqual(svcProvider({ ark: "/v" }), ["ark", "b-ark"]);
 assert.deepStrictEqual(svcProvider({ arkImage: "/v" }), ["ark", "b-ark"]);
-assert.deepStrictEqual(svcProvider({ veo: "m" }), ["gemini", "b-gemini"]);
 assert.deepStrictEqual(svcProvider({ omni: "/i" }), ["gemini", "b-gemini"]);
 assert.deepStrictEqual(svcProvider({ geminiImage: "m" }), ["gemini", "b-gemini"]);
-assert.strictEqual(svcProvider({ base: "..." }), null, "Enhancor (base) is off -> no badge");
+assert.strictEqual(svcProvider({ model: "x" }), null, "no transport -> no badge");
 assert.strictEqual(svcProvider(null), null);
 
 // --- svcModel: the title without its " - <endpoint>" tail --------------------

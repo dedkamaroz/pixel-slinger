@@ -443,7 +443,6 @@
       <small>SYS-04//NODE</small>
     </div>
     <span class="badges">
-      <span class="badge" id="b-key">ENHANCOR KEY ?</span>
       <span class="badge" id="b-fal">FAL.AI KEY ?</span>
       <span class="badge" id="b-ark">BYTEPLUS KEY ?</span>
       <span class="badge" id="b-kling">KLING KEY ?</span>
@@ -498,7 +497,6 @@
 </div>
 
 <script>
-const API = "https://apireq.enhancor.ai/api";
 // BytePlus ModelArk is regional and this account sits in ap-southeast-1: no other
 // host will answer for it, and the region is not a path or a header, it is the host.
 const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
@@ -510,7 +508,7 @@ const KLING = "https://api-singapore.klingai.com";
 // show workspace-scoped {id}.<region>.maas.aliyuncs.com hosts instead - those go with keys
 // cut in the Model Studio console, not with a QwenCloud one.
 const QWEN = "https://dashscope-intl.aliyuncs.com/api/v1";
-// Google's Gemini API: Veo posts to /models/{id}:predictLongRunning, Omni to /interactions,
+// Google's Gemini API: Omni posts to /interactions, Nano Banana to /models/{id}:generateContent,
 // and the operation/files polls and the key-gated result downloads all hang off this base.
 const GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 // Bria's v2 image editors. Each model is a route under this base. Submit returns
@@ -528,11 +526,7 @@ const BFL = "https://api.bfl.ai/v1";
 const LOCAL_TOKEN = "__LOCAL_TOKEN__";
 // Media element src can't carry a header, so the token rides the query string here.
 const blobUrl = u => "/api/blob?url=" + encodeURIComponent(u) + "&k=" + encodeURIComponent(LOCAL_TOKEN);
-// Enhancor.ai is switched off. Every service below that still carries `base` (i.e. posts
-// to apireq.enhancor.ai) keeps its definition but is dropped from the nav, so nothing can
-// be reached or sent. Flip this to true to bring the whole set back.
-const ENHANCOR_ON = false;
-let CFG = { hasKey:false, tunnel:"?", publicBase:"" };
+let CFG = { tunnel:"?", publicBase:"" };
 let SHOW_BODIES = false;
 let LINES = 0;
 
@@ -606,8 +600,7 @@ async function post(path, body){
   return r.json();
 }
 async function callApi(url, body, opts={}){
-  return post("/api/call", { url, body, method: opts.method || "POST",
-                             autoWebhook: opts.autoWebhook !== false, headers: opts.headers });
+  return post("/api/call", { url, body, method: opts.method || "POST", headers: opts.headers });
 }
 async function uploadFile(file){
   local("sys", `uploading ${file.name} (${Math.round(file.size/1024)} KB)`);
@@ -639,7 +632,7 @@ let CUR_KIND = "image";    // image|video of the on-screen tab, from its nav gro
 let GALLERY_OPEN = false;
 
 /* JOBTEST-START - pure, offline-testable (test_job_status.js) */
-// Which provider (and key-badge id) a service posts to. Enhancor (`base`) is off -> null.
+// Which provider (and key-badge id) a service posts to, or null.
 function svcProvider(svc){
   if (!svc) return null;
   if (svc.fal) return ["fal","b-fal"];
@@ -648,7 +641,7 @@ function svcProvider(svc){
   if (svc.kling) return ["kling","b-kling"];
   if (svc.qwen || svc.qwenImage) return ["qwen","b-qwen"];
   if (svc.ark || svc.arkImage) return ["ark","b-ark"];
-  if (svc.veo || svc.omni || svc.geminiImage) return ["gemini","b-gemini"];
+  if (svc.omni || svc.geminiImage) return ["gemini","b-gemini"];
   return null;
 }
 // The model name for the history table: the service title without its " - <endpoint>" tail.
@@ -762,15 +755,11 @@ function jobThumb(job, previewUrl, isVid){
 let CFG_ERR = "";       // last config.json error reported, so the poll logs it once
 async function refreshConfig(){
   CFG = await (await fetch("/api/config")).json();
-  const k = document.getElementById("b-key"), t = document.getElementById("b-tun"),
+  const t = document.getElementById("b-tun"),
         f = document.getElementById("b-fal"), a = document.getElementById("b-ark"),
         kl = document.getElementById("b-kling"), qw = document.getElementById("b-qwen"),
         gm = document.getElementById("b-gemini"), br = document.getElementById("b-bria"),
         fl = document.getElementById("b-bfl");
-  // With Enhancor off, its key is not a fault worth flagging - hide the badge entirely.
-  k.style.display = ENHANCOR_ON ? "" : "none";
-  k.textContent = CFG.hasKey ? "ENHANCOR KEY "+CFG.keyHint : "ENHANCOR KEY MISSING";
-  k.className = "badge " + (CFG.hasKey ? "ok" : "bad");
   a.textContent = CFG.hasArkKey ? "BYTEPLUS KEY "+CFG.arkKeyHint : "BYTEPLUS KEY MISSING";
   a.className = "badge " + (CFG.hasArkKey ? "ok" : "bad");
   f.textContent = CFG.hasFalKey ? "FAL.AI KEY "+CFG.falKeyHint : "FAL.AI KEY MISSING";
@@ -1012,29 +1001,13 @@ const pgChain = (isVid)=> !!(isVid ? pgVidEl : pgImgEl).querySelector(".pg-chain
 const pgSnap = ()=> ({ true: [postGen(true), pgChain(true)], false: [postGen(false), pgChain(false)] });
 
 /* ---------- field spec ---------- */
-const AREAS = {
-  background:false, skin:false, nose:false, eye_g:false, r_eye:true, l_eye:true,
-  r_brow:false, l_brow:false, r_ear:true, l_ear:true, mouth:true, u_lip:true,
-  l_lip:true, hair:false, hat:false, ear_r:false, neck_l:false, neck:false, cloth:false
-};
-
-// Enhancement modes are version-gated server-side: sending "heavy" with v3 is a
-// hard 400. Empty list = the endpoint ignores the field for that version.
-const SKIN_MODES = {
-  enhancorv1: ["standard","heavy"],
-  enhancorv3: ["standard"],
-  enhancorv4: [],
-  enhancorv4_base: ["standard"],
-};
-const isV4 = s => s.model_version === "enhancorv4";
-const isV3 = s => s.model_version === "enhancorv3";
-
-// Video: `mode` only exists for image-to-video, so every mode gate has to check both.
-const isI2V = s => s.type === "image-to-video";
-const vmode = (s, m) => isI2V(s) && s.mode === m;
-// Seedance 2.5 and Kling have no `type` - mode alone picks the workflow.
-const smode = (s, ...m) => m.includes(s.mode);
-
+// Every model form follows one order: mode/task selector, prompt, prompt variables, negative
+// prompt, inputs (source/first frame, last frame, reference images, videos, audio, masks),
+// aspect ratio/size, resolution, duration, number of outputs, model knobs, output format,
+// seed, then app-side toggles. Watermark, generated audio, multi-shot, LLM prompt rewrite and
+// safety knobs are not on any form: each shape() pins them.
+const SEED_FIELD = (max = 2147483647) => ["seed","number","Seed",{def:"",min:0,max,step:1,
+  hint:"optional - blank is random; reuse a seed to reproduce a result"}];
 /* ---------- BytePlus video models ---------- */
 // Every Seedance model on ModelArk takes the same request: scalars at the top level of
 // the body, media in a `content` array of typed parts, each with the job it does in the
@@ -1055,13 +1028,11 @@ const arkShape = b => {
   b.content = c;
 };
 
-// `refs: false` is not a tidier form, it is a different model: 1.5-pro takes a first and
-// an optional last frame and nothing else, and the reference lists are mutually exclusive
-// with them. A box the API will reject is worse than no box.
+// Audio and watermark are pinned off; neither has a control on the form.
 const arkVideo = (model, o) => ({
   title: `${o.title} - ${model}`,
   ark: `${ARK}/contents/generations/tasks`, model, abbr: o.abbr,
-  shape: arkShape,
+  shape: b => { b.generate_audio = false; b.watermark = false; arkShape(b); },
   results: j => (j.content && j.content.video_url) ? [j.content.video_url] : [],
   fields: [
     ["prompt","textarea","Prompt",{def:"",rows:4,
@@ -1069,57 +1040,38 @@ const arkVideo = (model, o) => ({
          + "split shots with time codes [0-4s]: ... [4-8s]: ... . Negative phrasing does not work"}],
     ["first_frame_image","file","First frame",{hint:"optional - the frame the video opens on"}],
     ["last_frame_image","file","Last frame",{hint:"optional - needs a first frame"}],
-    ["images","files","Reference images",{hint:`max ${o.imgs} - addressed as [Image 1], [Image 2]...`}],
+    ["images","files","Reference images",{hint:`optional - max ${o.imgs}, addressed as [Image 1], [Image 2]...`}],
     // Reference videos are the one input the API will not take as an upload of its own;
     // ours are URLs on the tunnel already, which is exactly what it wants.
-    ["videos","files","Reference videos",{hint:`max ${o.vids}, ${o.secs}s combined - URLs only`}],
-    ["audios","files","Reference audio",{hint:`max ${o.auds}, ${o.secs}s combined - wav/mp3`}],
-    ["resolution","select","Resolution",{opts:o.res, def:"720p", hint:o.resHint}],
+    ["videos","files","Reference videos",{hint:`optional - max ${o.vids}, ${o.secs}s combined - URLs only`}],
+    ["audios","files","Reference audio",{hint:`optional - max ${o.auds}, ${o.secs}s combined - wav/mp3`}],
     ["ratio","select","Aspect ratio",{opts:["16:9","4:3","1:1","3:4","9:16","21:9","adaptive"],def:"9:16",
       hint:"adaptive keeps the reference's framing - required for edit / extend / first-frame work"}],
+    ["resolution","select","Resolution",{opts:o.res, def:"720p", hint:o.resHint}],
     ["duration","number","Duration (s)",{def:o.dur[0],min:o.dur[1],max:o.dur[2],hint:o.durHint}],
-    ["generate_audio","bool","Generate audio",{def:o.audio !== false}],
-    // Documented on ModelArk for Seedance 1.5 pro and the 1.0 pro pair only - the 2.x
-    // models are not on their supported list, and ModelArk ignores an unknown field
-    // rather than refusing it, so a box on those tabs would read as set while doing
-    // nothing. `camera` gates it to the tabs whose model actually takes it.
-    ["camera_fixed","bool","Fix camera",{def:true,
-      hint:"appends a fixed-camera instruction to the prompt server-side - their docs do "
-         + "not guarantee the result. Not supported alongside reference images"}],
-    ["watermark","bool","Watermark",{def:false}],
     ["return_last_frame","bool","Return last frame",{def:false,
       hint:"hands back the closing frame at full resolution, for chaining the next clip"}],
-    ["seed","number","Seed",{def:"",min:-1,max:2147483647,hint:"optional - blank is random"}],
-  ].filter(([n]) =>
-    // `refs: false` is not a tidier form, it is a different model - see above.
-    !(o.refs === false && ["images","videos","audios"].includes(n)) &&
-    !(n === "camera_fixed" && !o.camera))
+    SEED_FIELD(),
+  ]
 });
 
 const arkVideos = {
   // 2.5 is gated behind a prepaid resource pack on top of account balance: without one
   // every call comes back ModelNotOpen rather than a validation error.
   bpsd25: arkVideo("dreamina-seedance-2-5-260628", {
-    title:"Dreamina-Seedance-2.5", abbr:"bs25", res:["480p","720p"],
+    title:"Dreamina-Seedance-2.5", abbr:"se25", res:["480p","720p"],
     imgs:30, vids:10, auds:10, secs:30, dur:[12,-1,30],
     durHint:"4-30, or -1 for auto - edits are fixed at -1 and need aspect ratio adaptive"}),
   bpsd20mini: arkVideo("dreamina-seedance-2-0-mini-260615", {
-    title:"Dreamina-Seedance-2.0-mini", abbr:"bs20m", res:["480p","720p"],
+    title:"Dreamina-Seedance-2.0-mini", abbr:"se20m", res:["480p","720p"],
     imgs:9, vids:3, auds:3, secs:15, dur:[12,4,15], durHint:"4-15"}),
   bpsd20: arkVideo("dreamina-seedance-2-0-260128", {
-    title:"Dreamina-Seedance-2.0", abbr:"bs20", res:["480p","720p","1080p","4k"],
+    title:"Dreamina-Seedance-2.0", abbr:"se20", res:["480p","720p","1080p","4k"],
     resHint:"4k is 10-bit and rate limited hard - 15 rpm, concurrency 1",
     imgs:9, vids:3, auds:3, secs:15, dur:[12,4,15], durHint:"4-15"}),
   bpsd20fast: arkVideo("dreamina-seedance-2-0-fast-260128", {
-    title:"Dreamina-Seedance-2.0-fast", abbr:"bs20f", res:["480p","720p"],
+    title:"Dreamina-Seedance-2.0-fast", abbr:"se20f", res:["480p","720p"],
     imgs:9, vids:3, auds:3, secs:15, dur:[12,4,15], durHint:"4-15"}),
-  // 1.5-pro predates the multi-reference envelope: first frame, optional last frame,
-  // and no reference lists at all.
-  bpsd15pro: arkVideo("seedance-1-5-pro-251215", {
-    title:"ByteDance-Seedance-1.5-pro", abbr:"bs15", res:["480p","720p","1080p"],
-    refs:false, dur:[5,4,12], durHint:"4-12",
-    // Set to match the fal tab of the same model, for back-to-back runs.
-    camera:true, audio:false}),
 };
 
 /* ---------- Kling AI video models ---------- */
@@ -1140,12 +1092,6 @@ const notMC = s => s.mode !== "motion-control";
 const KL_MODE = ["mode","select","Mode",{opts:["image-to-video","motion-control"],
   def:"image-to-video", rerender:true,
   hint:"motion control drives a still portrait with the movement of a reference video"}];
-// The tail every Kling tab ends with. Neither audio nor the watermark has a control any
-// more: both are pinned in klingShape, silent and unwatermarked, on every model.
-const KL_OPTS = [
-  ["external_task_id","text","External task ID",{def:"",
-    hint:"optional - your own id for this job; must be unique across the account"}],
-];
 const KL_ELEM_HINT = 'optional [{"element_id":"123","id":"Zhang"}] - element_id comes from '
   + 'Kling’s element library, id is the name @Zhang in the prompt resolves to';
 // 2.6 and 2.5 Turbo only take a last frame at 1080p. The resolution select on both tabs
@@ -1178,33 +1124,34 @@ const klingShape = b => {
   if (b.base_video)    media(b.base_video,    "base_video",    "video_#");
   (b.elements || []).forEach(e => c.push(Object.assign({ type:"element" }, e)));
 
-  // Audio off and no watermark, on every model, with no way to ask for either from the
-  // form. Both platform defaults go the other way - a generated soundtrack on the models
+  // Audio off and no watermark (and multi-shot off, on the models that take it), with no
+  // way to ask for any of them from the form. Both platform defaults go the other way - a generated soundtrack on the models
   // that support one, and a watermarked copy - so both have to be sent, not just omitted.
   const settings = { audio: "off" }, options = { watermark_info: { enabled: false } };
   KL_SETTINGS.forEach(k => { if (b[k] !== undefined && b[k] !== "") settings[k] = b[k]; });
   // duration is an int on the wire and a select hands back a string, so it is normalised
   // here rather than on each of the five field specs.
   if (settings.duration !== undefined) settings.duration = Number(settings.duration);
-  if (b.external_task_id) options.external_task_id = b.external_task_id;
   Object.keys(b).forEach(k => delete b[k]);
   b.contents = c;
   b.settings = settings;   // never empty now: audio: "off" is always in it
   b.options = options;
 };
 
+// Multi-shot is pinned off on the two models that take it (and not sent to the others).
+const klingShot = b => { if (notMC(b)) b.multi_shot = false; klingShape(b); };
+const klOrient = hint => ["character_orientation","select","Character orientation",{opts:["video","image"],def:"video",when:isMC,hint}];
+
 const klingVideos = {
   k30: {
     title: "Kling 3.0 - image to video / motion control",
     kling: s => isMC(s) ? "/motion-control/kling-3.0" : "/image-to-video/kling-3.0",
     abbr: s => isMC(s) ? "k30mc" : "k30",
-    shape: klingShape,
+    shape: klingShot,
     fields: [
       KL_MODE,
       ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"up to 3072 chars, 2500 recommended. Multi-shot format \"shot 1, 5, wide street at dusk; "
-           + "shot 2, 3, close on her face;\" - up to 6 shots, each at least 1s, durations summing to "
-           + "the total. @name references an element"}],
+        hint:"up to 3072 chars, 2500 recommended. @name references an element"}],
       ["first_frame","file","First frame",{when:notMC,
         hint:"required - jpg/png, max 50 MB, at least 300px a side, aspect 1:2.5 to 2.5:1"}],
       ["last_frame","file","Last frame",{when:notMC,
@@ -1214,45 +1161,38 @@ const klingVideos = {
       ["video","file","Motion video",{when:isMC,
         hint:"required - mp4/mov, max 100 MB, one continuous take of a single person. Up to 30s, or 10s "
            + "when the orientation follows the image"}],
-      ["character_orientation","select","Character orientation",{opts:["video","image"],def:"video",when:isMC,
-        hint:"required - which input the facing follows. With an element it always follows the video"}],
       ["elements","json","Elements",{def:"",rows:3,
         hint:KL_ELEM_HINT + ". Max 3, or 1 in motion control"}],
-      ["multi_shot","bool","Multi-shot",{def:false,when:notMC,
-        hint:"off renders a multi-shot prompt as a single shot"}],
       ["resolution","select","Resolution",{def:"720p",
         optsBy: s => isMC(s) ? ["720p","1080p"] : ["720p","1080p","4k"]}],
       ["duration","select","Duration (s)",{opts:KL_DUR,def:"12",when:notMC,
         hint:"motion control has no duration - the output follows the reference video"}],
-      ...KL_OPTS,
+      klOrient("required - which input the facing follows. With an element it always follows the video"),
     ]
   },
   k30omni: {
     // The Omni tab is the video-omni endpoint: same model family, but it also takes
     // reference images and a reference video, and can edit a base clip.
     title: "Kling 3.0 Omni - omni video",
-    kling: "/omni-video/kling-3.0-omni", abbr: "k30o", shape: klingShape,
+    kling: "/omni-video/kling-3.0-omni", abbr: "k30o", shape: klingShot,
     fields: [
       ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"up to 3072 chars. @image_1 / @video_1 address the references below and @name an element. "
-           + "Multi-shot format \"shot 1, 5, ...; shot 2, 3, ...;\" - up to 6 shots"}],
+        hint:"up to 3072 chars. @image_1 / @video_1 address the references below and @name an element"}],
       ["first_frame","file","First frame",{hint:"optional - the frame the video opens on"}],
       ["last_frame","file","Last frame",{hint:"optional - needs a first frame; last-frame-only is not supported"}],
       ["refer_image","files","Reference images",{
-        hint:"@image_1, @image_2... - scene, style or subject references. Reference images plus "
+        hint:"optional - @image_1, @image_2... scene, style or subject references. Reference images plus "
            + "multi-image elements: max 7, or max 4 once a reference video is in play"}],
       ["feature_video","file","Feature video",{
         hint:"optional - motion/style reference. mp4/mov, max 200 MB, 3-15.5s, 700-4553px a side"}],
       ["base_video","file","Base video",{
-        hint:"optional - the clip to edit. Rules out first/last frame and multi-shot"}],
+        hint:"optional - the clip to edit. Rules out first/last frame"}],
       ["elements","json","Elements",{def:"",rows:3,
         hint:KL_ELEM_HINT + ". Video-character and multi-image elements have different caps - see their guide"}],
-      ["multi_shot","bool","Multi-shot",{def:true,hint:"off renders a multi-shot prompt as a single shot"}],
-      ["resolution","select","Resolution",{opts:["720p","1080p","4k"],def:"720p"}],
       ["aspect_ratio","select","Aspect ratio",{opts:["16:9","9:16","1:1"],def:"9:16",
         hint:"required when there is no first frame and no reference video - otherwise those set the framing"}],
+      ["resolution","select","Resolution",{opts:["720p","1080p","4k"],def:"720p"}],
       ["duration","select","Duration (s)",{opts:KL_DUR,def:"10"}],
-      ...KL_OPTS,
     ]
   },
   ko1: {
@@ -1260,24 +1200,22 @@ const klingVideos = {
     kling: "/omni-video/kling-o1", abbr: "ko1", shape: klingShape,
     fields: [
       ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"max 2500 chars. @image_1 / @video_1 address the references below, @name an element. "
-           + "O1 has no multi-shot syntax"}],
+        hint:"max 2500 chars. @image_1 / @video_1 address the references below, @name an element"}],
       ["first_frame","file","First frame",{hint:"optional - the frame the video opens on"}],
       ["last_frame","file","Last frame",{
         hint:"optional - needs a first frame. First plus last frame rules out reference images and elements"}],
       ["refer_image","files","Reference images",{
-        hint:"@image_1, @image_2... - reference images plus elements: max 7, or max 4 with a reference video"}],
+        hint:"optional - @image_1, @image_2... reference images plus elements: max 7, or max 4 with a reference video"}],
       ["feature_video","file","Feature video",{
         hint:"optional - motion/style reference. mp4/mov, max 200 MB, 3-10s, 700-2160px a side"}],
       ["base_video","file","Base video",{hint:"optional - the clip to edit. Rules out first and last frame"}],
       ["elements","json","Elements",{def:"",rows:3,
         hint:KL_ELEM_HINT + ". O1 takes multi-image elements only - video-character elements are not supported yet"}],
-      ["resolution","select","Resolution",{opts:["720p","1080p"],def:"720p"}],
       ["aspect_ratio","select","Aspect ratio",{opts:["16:9","9:16","1:1"],def:"9:16",
         hint:"required when there is no first frame and no reference video"}],
+      ["resolution","select","Resolution",{opts:["720p","1080p"],def:"720p"}],
       ["duration","select","Duration (s)",{opts:["3","4","5","6","7","8","9","10"],def:"10",
         hint:"a bare first frame with no other reference can only be 5 or 10"}],
-      ...KL_OPTS,
     ]
   },
   k26: {
@@ -1295,12 +1233,10 @@ const klingVideos = {
         hint:"required - the character the output looks like. Head and upper body clear and unobstructed"}],
       ["video","file","Motion video",{when:isMC,
         hint:"required - mp4/mov, max 100 MB, one continuous take of a single person"}],
-      ["character_orientation","select","Character orientation",{opts:["video","image"],def:"video",when:isMC,
-        hint:"required - which input the facing follows. image caps the motion video at 10s, video allows 30s"}],
       KL_TAIL_RES,
       ["duration","select","Duration (s)",{opts:["5","10"],def:"10",when:notMC,
         hint:"motion control has no duration - the output follows the reference video"}],
-      ...KL_OPTS,
+      klOrient("required - which input the facing follows. image caps the motion video at 10s, video allows 30s"),
     ]
   },
   k25t: {
@@ -1313,7 +1249,6 @@ const klingVideos = {
       ["last_frame","file","Last frame",{rerender:true,hint:KL_TAIL_HINT}],
       KL_TAIL_RES,
       ["duration","select","Duration (s)",{opts:["5","10"],def:"10"}],
-      ...KL_OPTS,
     ]
   },
 };
@@ -1351,7 +1286,8 @@ function proPromptText(b, strict=true){
 // not ride into a request body that is sent as-is (ModelArk, bfl). Gemini/Qwen rebuild
 // the body from scratch, so the delete is a harmless no-op there.
 function applyPromptVars(b){
-  b.prompt = proPromptText(b);
+  // An optional prompt left blank stays absent: "" is not the same request as no prompt.
+  if (b.prompt) b.prompt = proPromptText(b);
   PRO_PROMPT_VARIABLES.forEach(f => delete b[f[0]]);
 }
 
@@ -1383,8 +1319,7 @@ const QWEN_SIZES = {
 };
 
 // Which keys are knobs. Everything else on the form is an input.
-const QWEN_IMG_PARAMS = ["size","n","negative_prompt","prompt_extend","prompt_extend_mode",
-                         "enable_thinking","seed","watermark"];
+const QWEN_IMG_PARAMS = ["size","n","negative_prompt","prompt_extend","seed","watermark"];
 const QWEN_VID_PARAMS = ["resolution","ratio","duration","audio","seed","prompt_extend","watermark"];
 
 // Splits a flat form into DashScope's input / parameters halves. `inputs(b)` builds the
@@ -1468,19 +1403,19 @@ const WAN_FIELDS = [
   ["last_frame","file","Last frame",{when:wanFrames,
     hint:"optional - the frame the video ends on; the model generates the motion between the two"}],
   ["reference_image","files","Reference images",{when:wanRefs,
-    hint:"max 10 - jpg/png/bmp/webp, 240-8000px a side, aspect within 8:1, 20 MB each"}],
+    hint:"optional - max 10 - jpg/png/bmp/webp, 240-8000px a side, aspect within 8:1, 20 MB each"}],
   ["reference_video","files","Reference videos",{when:wanRefs,
-    hint:"max 5 - mp4/mov, 1-15s each and 15s combined, 240-4096px a side, 100 MB each. "
+    hint:"optional - max 5 - mp4/mov, 1-15s each and 15s combined, 240-4096px a side, 100 MB each. "
        + "Output duration follows Video 1 (rounded up to whole seconds, minimum 2s). Input plus output must stay under 30s"}],
-  ["resolution","select","Resolution",{opts:["480P","720P","1080P"],def:"1080P",
-    hint:"1080P is twice the per-second price of 720P"}],
   ["ratio","select","Aspect ratio",{def:"9:16",
     optsBy: s => s.mode === WAN_T2V ? WAN_RATIOS : ["adaptive", ...WAN_RATIOS],
     by: s => s.mode === WAN_T2V ? {def:"9:16", hint:"free choice - text alone has nothing to adapt to"}
                                 : {hint:"adaptive follows the input's framing - their recommendation for this mode"}}],
+  ["resolution","select","Resolution",{opts:["480P","720P","1080P"],def:"1080P",
+    hint:"1080P is twice the per-second price of 720P"}],
   ["duration","number","Duration (s)",{def:5,min:-1,max:30,when:s => !wanRefs(s),
     hint:"2-30, or -1 to let the model pick the length (smart duration)"}],
-  ["seed","number","Seed",{def:"",min:0,max:2147483647,hint:"optional - blank is random"}],
+  SEED_FIELD(),
 ];
 
 // prime is the same model with the same inputs, faster and at twice the per-second price;
@@ -1495,24 +1430,25 @@ const wanVideos = {
   wan30prime: wanVideo("wan3.0-video-prime", {title:"Wan3.0-Video-Prime - same inputs, faster, double the price", abbr:"wan30p"}),
 };
 
-// 2.1-Pro and 2.1-Turbo share one API shape and form: the same multimodal-generation
-// endpoint and envelope as 3.0-pro, but no negative_prompt (the 3.0 series only, per the
-// API reference) and up to 10 reference images instead of 3. The drop-down tells the two
-// apart, so the form is shared - the wanVideo prime/non-prime pattern.
-const qwenImage21 = (model, o) => ({
+// Every Qwen-Image model shares one endpoint and envelope; only the reference cap differs, and
+// negative_prompt exists on the 3.0 series alone (per the API reference). Prompt rewrite
+// (their default is on) and the watermark are pinned off, with no control on the form.
+const qwenImage = (model, o) => ({
   title: `${o.title} - text to image / image edit`,
   qwenImage: "/services/aigc/multimodal-generation/generation",
   model, abbr: o.abbr,
   shape: b => {
     applyPromptVars(b);
+    // "1152x2048" on the chips is "1152*2048" on the wire.
     if (b.size) b.size = String(b.size).replace("x", "*");
-    if ((b.image || []).length && b.prompt_extend_mode === "agent") b.prompt_extend_mode = "direct";
+    b.prompt_extend = false; b.watermark = false;
     qwenShape(QWEN_IMG_PARAMS, b => ({
       messages: [{ role: "user",
         content: [{ text: b.prompt || "" }, ...(b.image || []).map(url => ({ image: url }))] }],
     }))(b);
   },
   promptText: proPromptText,
+  // n > 1 may come back as several choices or several content parts - take both.
   results: j => ((j.output || {}).choices || [])
     .flatMap(c => ((c.message || {}).content || []).map(p => p.image)).filter(Boolean),
   fields: [
@@ -1520,78 +1456,22 @@ const qwenImage21 = (model, o) => ({
       hint:"required - up to 4,500 tokens. Renders text down to 10px, so long layouts (menus, "
          + "storyboards, forms) can be described in full"}],
     ...PRO_PROMPT_VARIABLES,
+    ...(o.negative ? [["negative_prompt","text","Negative prompt",{def:"",
+      hint:"optional, max 500 chars. Their model guide lists Qwen-Image as ignoring it - treat it as a request"}]] : []),
     ["image","files","Reference images",{
-      hint:"optional - 1 to 10, addressed as Image 1, Image 2... in the prompt. Any image here "
+      hint:`optional - 1 to ${o.refs}, addressed as Image 1, Image 2... in the prompt. Any image here `
          + "switches the model from text-to-image into edit. jpg/png/bmp/tiff/webp/gif, max 10 MB each"}],
     ["size","sizepick","Aspect ratio / resolution",{def:"1152x2048", opts:QWEN_SIZES,
-      hint:"pick the shape, then the tier - left tier bills as 1k, right as 2k. Blank lets the model pick"}],
+      hint:"pick the shape, then the tier - left tier bills as 1k, right as 2k"}],
     ["n","number","Number of images",{def:1,min:1,max:6,hint:"separate generations from the one prompt"}],
-    ["prompt_extend","bool","Prompt rewrite",{def:false,rerender:true,
-      hint:"LLM rewrite of the prompt before generation - their default is on, ours is off"}],
-    ["prompt_extend_mode","select","Rewrite mode",{opts:["direct","agent"],def:"direct",
-      when: s => s.prompt_extend !== false,
-      hint:"agent plans the layout first - text-to-image only, falls back to direct once a reference image is set"}],
-    ["enable_thinking","bool","Thinking",{def:true, when: s => s.prompt_extend !== false,
-      hint:"reasoning pass before rendering - only offered while prompt rewrite is on, which it requires"}],
-    ["seed","number","Seed",{def:"",min:0,max:2147483647,hint:"optional - blank is random"}],
-    ["watermark","bool","Watermark",{def:false}],
+    SEED_FIELD(),
   ],
 });
-const qwenImages21 = {
-  qwenimg21pro:   qwenImage21("qwen-image-2.1-pro",   {title:"Qwen-Image-2.1-Pro",   abbr:"qi21p"}),
-  qwenimg21turbo: qwenImage21("qwen-image-2.1-turbo", {title:"Qwen-Image-2.1-Turbo", abbr:"qi21t"}),
-};
 
 const qwenModels = {
-  ...qwenImages21,
-  qwenimg30pro: {
-    title: "Qwen-Image-3.0-Pro - text to image / image edit",
-    qwenImage: "/services/aigc/multimodal-generation/generation",
-    model: "qwen-image-3.0-pro", abbr: "qi30p",
-    promptText: proPromptText,
-    shape: b => {
-      applyPromptVars(b);
-      // "1152x2048" on the chips is "1152*2048" on the wire.
-      if (b.size) b.size = String(b.size).replace("x", "*");
-      // agent mode is text-to-image only - with an image in play the API 400s rather than
-      // ignoring it, so the mode falls back to direct instead of failing the whole request.
-      if ((b.image || []).length && b.prompt_extend_mode === "agent") b.prompt_extend_mode = "direct";
-      qwenShape(QWEN_IMG_PARAMS, b => ({
-        messages: [{ role: "user",
-          content: [{ text: b.prompt || "" }, ...(b.image || []).map(url => ({ image: url }))] }],
-      }))(b);
-    },
-    // n > 1 may come back as several choices or several content parts - take both.
-    results: j => ((j.output || {}).choices || [])
-      .flatMap(c => ((c.message || {}).content || []).map(p => p.image)).filter(Boolean),
-    fields: [
-      ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"required - up to 4,500 tokens. Renders text down to 10px, so long layouts (menus, "
-           + "storyboards, forms) can be described in full"}],
-      ...PRO_PROMPT_VARIABLES,
-      ["image","files","Reference images",{
-        hint:"optional - 1 to 3, addressed as Image 1, Image 2, Image 3 in the prompt. Any image here "
-           + "switches the model from text-to-image into edit. jpg/png/bmp/tiff/webp/gif, max 10 MB each"}],
-      ["size","sizepick","Aspect ratio / resolution",{def:"1152x2048", opts:QWEN_SIZES,
-        hint:"pick the shape, then the tier - left tier bills as 1k, right as 2k. Their default is 2048*2048"}],
-      ["n","number","Number of images",{def:1,min:1,max:6,hint:"separate generations from the one prompt"}],
-      ["negative_prompt","text","Negative prompt",{def:"",
-        hint:"optional, max 500 chars. In the API reference, but their model guide lists Qwen-Image as "
-           + "ignoring it - treat it as a request"}],
-      // Rewrite mode and thinking both hang off prompt_extend: thinking "requires
-      // prompt_extend=true", and a mode for a rewrite that is not happening is noise. Both
-      // fold away with the switch, and renderService drops the hidden keys from the body.
-      ["prompt_extend","bool","Prompt rewrite",{def:false,rerender:true,
-        hint:"LLM rewrite of the prompt before generation - their default is on, ours is off"}],
-      ["prompt_extend_mode","select","Rewrite mode",{opts:["direct","agent"],def:"direct",
-        when: s => s.prompt_extend !== false,
-        hint:"agent plans the layout first - text-to-image only, falls back to direct once a reference image is set"}],
-      ["enable_thinking","bool","Thinking",{def:true, when: s => s.prompt_extend !== false,
-        hint:"reasoning pass before rendering - only offered while prompt rewrite is on, which it requires"}],
-      ["seed","number","Seed",{def:"",min:0,max:2147483647,hint:"optional - blank is random"}],
-      ["watermark","bool","Watermark",{def:false}],
-    ]
-  },
+  qwenimg30pro:   qwenImage("qwen-image-3.0-pro",   {title:"Qwen-Image-3.0-Pro",   abbr:"qi30p", refs:3, negative:true}),
+  qwenimg21pro:   qwenImage("qwen-image-2.1-pro",   {title:"Qwen-Image-2.1-Pro",   abbr:"qi21p", refs:10}),
+  qwenimg21turbo: qwenImage("qwen-image-2.1-turbo", {title:"Qwen-Image-2.1-Turbo", abbr:"qi21t", refs:10}),
   ...wanVideos,
 };
 
@@ -1618,9 +1498,8 @@ const fiboCanvas = s => {
   return res[s.orientation] || res.Portrait;
 };
 
-/* ---------- Google: Veo 3.1 + Gemini Omni Flash 1.1 / 1.2 ----------
-   Two API shapes on one host. Veo is async: POST :predictLongRunning, poll the operation,
-   download a key-gated uri. Omni is the synchronous Interactions API: one POST returns a
+/* ---------- Google: Gemini Omni Flash 1.1 / 1.2 ----------
+   Omni is the synchronous Interactions API: one POST returns a
    Files-API uri we poll to ACTIVE, then download (also key-gated). Both downloads go through
    /api/blob and /api/save, which attach x-goog-api-key for this host server-side.
    Image/video inputs are uploaded URLs on our side; Gemini takes no http image URL, so prep()
@@ -1643,16 +1522,7 @@ async function geminiBytes(url){
   return { mime: blobType, b64: btoa(bin) };
 }
 
-// Veo wants camelCase inlineData; Omni's Interactions API wants snake_case mime_type.
-async function veoPrep(b){
-  // Veo's predictLongRunning takes bytesBase64Encoded + mimeType, NOT inlineData (the API
-  // rejects inlineData outright - confirmed live against fast and lite).
-  const inl = async u => { const x = await geminiBytes(u); return { bytesBase64Encoded: x.b64, mimeType: x.mime }; };
-  if (b.image)     b.image     = await inl(b.image);
-  if (b.lastFrame) b.lastFrame = await inl(b.lastFrame);
-  if (b.video)     b.video     = await inl(b.video);
-  if (b.referenceImages) b.referenceImages = await Promise.all(b.referenceImages.map(inl));
-}
+// Omni's Interactions API wants snake_case mime_type.
 async function omniPrep(b){
   if (b.image) b.image = await Promise.all(b.image.map(async u => {
     const x = await geminiBytes(u); return { type: "image", data: x.b64, mime_type: x.mime };
@@ -1669,30 +1539,6 @@ async function bflExpandPrep(b){
   if (b.image) b.image = (await geminiBytes(b.image)).b64;
 }
 
-// Veo has no explicit task field: image-to-video is whenever any image / frame / reference /
-// extend input is present. People then must be allow_adult (text-to-video takes allow_all) -
-// verified live that allow_adult on a person-free i2v frame has no negative effect.
-const veoI2V = s => !!(s.image || s.lastFrame || s.video || (s.referenceImages && s.referenceImages.length));
-
-// Flat form state -> Veo's instances[] + parameters{} split.
-function veoShape(b){
-  // Authoritative: the UI dropdown tracks the mode too, but force it here so the request is
-  // always valid even if a reference-image change didn't trigger a redraw.
-  b.personGeneration = veoI2V(b) ? "allow_adult" : "allow_all";
-  const inst = {};
-  if (b.prompt != null) inst.prompt = b.prompt;
-  if (b.image) inst.image = b.image;
-  if (b.lastFrame) inst.lastFrame = b.lastFrame;
-  if (b.video) inst.video = b.video;
-  if (b.referenceImages) inst.referenceImages = b.referenceImages.map(img => ({ image: img, referenceType: "asset" }));
-  const params = {};
-  ["aspectRatio","resolution","personGeneration","negativePrompt","seed"]
-    .forEach(k => { if (b[k] != null) params[k] = b[k]; });
-  if (b.durationSeconds != null) params.durationSeconds = Number(b.durationSeconds);  // number on the wire (API 400s on a string)
-  for (const k in b) delete b[k];
-  b.instances = [inst];
-  b.parameters = params;
-}
 // Flat form state -> an Interactions request body (model is added at dispatch).
 function omniShape(b){
   const media = [...(b.image || []), ...(b.video ? [b.video] : [])];
@@ -1721,56 +1567,22 @@ function omniShape(b){
   Object.assign(b, out);
 }
 
-// Lite drops reference images, video extension and 4k; otherwise all three variants are identical.
-const veoFields = (lite) => [
-  ["prompt","textarea","Prompt",{def:"",rows:4,
-    hint:"required - up to 1,024 tokens. Audio cues written into the prompt are honoured (native audio)"}],
-  ["negativePrompt","text","Negative prompt",{def:"",hint:"optional - what to keep out of the video (Veo 3.1)"}],
-  ["image","file","First frame",{rerender:true,hint:"optional - image-to-video. The clip animates out of this frame"}],
-  ["lastFrame","file","Last frame",{rerender:true,hint:"optional - first->last interpolation. Needs a first frame set too"}],
-  ...(lite ? [] : [
-    ["referenceImages","files","Reference images",{hint:"optional - up to 3 style/content refs (not on Lite)"}],
-    ["video","file","Extend video",{rerender:true,hint:"optional - a Veo-made 720p clip (<=141s) to extend (not on Lite)"}],
-  ]),
-  ["aspectRatio","select","Aspect ratio",{opts:["16:9","9:16"],def:"9:16"}],
-  ["resolution","select","Resolution",{opts: lite ? ["720p","1080p"] : ["720p","1080p","4k"], def:"720p",
-    hint:"1080p and 4k require duration 8s"+(lite?"":"; 4k is not on Lite")}],
-  ["durationSeconds","select","Duration (s)",{opts:["4","6","8"],def:"8",
-    hint:"must be 8 for 1080p, 4k, reference images or extension"}],
-  ["personGeneration","select","People",{def:"allow_all",
-    optsBy: s => veoI2V(s) ? ["allow_adult"] : ["allow_all"],
-    by: s => ({ def: veoI2V(s) ? "allow_adult" : "allow_all" }),
-    hint:"set automatically: allow_all for text-to-video, allow_adult once a frame / reference / extend input is added"}],
-  ["seed","number","Seed",{def:"",min:0,max:4294967295,hint:"optional - blank is random; not guaranteed deterministic"}],
-];
-const VEO_ABBR = {
-  "veo-3.1-generate-preview":"veo31", "veo-3.1-fast-generate-preview":"veo31f",
-  "veo-3.1-lite-generate-preview":"veo31l",
-};
-const veo = (model, title, lite=false) => ({
-  title, veo: model, abbr: VEO_ABBR[model] || "veo",
-  prep: veoPrep, shape: veoShape, fields: veoFields(lite),
-});
-
 // 1.2 raises the max clip length to 15s (interpolation and extension stay at 10s per turn).
 const omniFields = (maxSec) => [
-  ["prompt","textarea","Prompt",{def:"",rows:4,
-    hint:"required for text-to-video. Describe the clip; put negatives in the text (no separate field)"}],
-  ["image","files","Images",{hint:"optional - first + last frame (2) for image_to_video, or refs for reference_to_video"}],
-  ["video","file","Reference video",{when:s=>s.task === "reference_to_video",
-    hint:"optional - drop a reference clip up to 3 seconds; max 25 MB for inline input"}],
   ["task","select","Task",{opts:["text_to_video","image_to_video","reference_to_video","edit","extend"],def:"image_to_video",
     rerender:true, hint:"edit / extend act on a previous interaction id; switch to text_to_video for a prompt-only clip"}],
-  ["duration","select","Video length (s)",{opts:["",...Array.from({length:maxSec-2},(_,i)=>String(i+3))],def:"8",
-    hint:"optional - blank lets the model choose the duration"+(maxSec>10?"; first/last frame and extend cap at 10s":"")}],
+  ["prompt","textarea","Prompt",{def:"",rows:4,
+    hint:"required for text-to-video. Describe the clip; put negatives in the text (no separate field)"}],
+  ["image","files","Reference images",{hint:"optional - first + last frame (2) for image_to_video, or refs for reference_to_video"}],
+  ["video","file","Reference video",{when:s=>s.task === "reference_to_video",
+    hint:"optional - a reference clip up to 3 seconds; max 25 MB for inline input"}],
   ["aspect_ratio","select","Aspect ratio",{opts:["16:9","9:16"],def:"9:16"}],
   ["resolution","select","Resolution",{opts:["360p","720p","1080p","4k"],def:"720p",hint:"1080p and 4k are upscaled"}],
+  ["duration","select","Duration (s)",{opts:["",...Array.from({length:maxSec-2},(_,i)=>String(i+3))],def:"8",
+    hint:"optional - blank lets the model choose the duration"+(maxSec>10?"; first/last frame and extend cap at 10s":"")}],
 ];
 
 const geminiModels = {
-  veo31:     veo("veo-3.1-generate-preview",      "Veo 3.1 - text / image / reference / extend to video"),
-  veo31fast: veo("veo-3.1-fast-generate-preview", "Veo 3.1 Fast - same features, faster and cheaper"),
-  veo31lite: veo("veo-3.1-lite-generate-preview", "Veo 3.1 Lite - cheapest; no reference / extend / 4k", true),
   omni11: {
     title: "Gemini Omni Flash 1.1 - fast text / image to video, edit and extend",
     omni: "/interactions", model: "gemini-omni-1.1-flash", abbr: "omni11",
@@ -1801,29 +1613,18 @@ async function geminiImagePrep(b){
     b.images = images;
   }
 }
+// Image only, one candidate, no thought images: the form exposes media controls alone and
+// every other generationConfig knob is left at Google's default.
 function geminiImageShape(b){
-  for (const key of ["generationConfig","requestOptions"])
-    if (b[key] != null && (typeof b[key] !== "object" || Array.isArray(b[key])))
-      throw new Error(`${key} JSON must be an object`);
-  for (const key of ["history","safetySettings","stopSequences","tools"])
-    if (b[key] != null && !Array.isArray(b[key])) throw new Error(`${key} JSON must be an array`);
   if (!b.prompt?.trim()) throw new Error("Enter an editing or generation prompt");
   const parts = [...(b.image ? [b.image] : []), ...(b.images || []), { text:b.prompt }];
-  const cfg = { responseModalities:(b.responseModalities || "TEXT,IMAGE").split(","), ...(b.generationConfig || {}) };
-  for (const key of ["temperature","topP","topK","seed","maxOutputTokens","candidateCount",
-                     "stopSequences","presencePenalty","frequencyPenalty","mediaResolution"])
-    if (b[key] != null && b[key] !== "") cfg[key] = b[key];
-  const image = { ...(cfg.imageConfig || {}) };
+  const cfg = { responseModalities:["IMAGE"], candidateCount:1 };
+  if (b.seed != null && b.seed !== "") cfg.seed = b.seed;
+  const image = {};
   for (const key of ["aspectRatio","imageSize"]) if (b[key]) image[key] = b[key];
   if (Object.keys(image).length) cfg.imageConfig = image;
-  const thinking = { ...(cfg.thinkingConfig || {}) };
-  for (const key of ["thinkingLevel","includeThoughts"])
-    if (b[key] != null && b[key] !== "") thinking[key] = b[key];
-  if (Object.keys(thinking).length) cfg.thinkingConfig = thinking;
-  const out = { ...(b.requestOptions || {}), contents:[...(b.history || []), {role:"user",parts}], generationConfig:cfg };
-  if (b.systemInstruction) out.systemInstruction = {parts:[{text:b.systemInstruction}]};
-  if (b.safetySettings) out.safetySettings = b.safetySettings;
-  if (b.tools) out.tools = b.tools;
+  if (b.includeThoughts === false) cfg.thinkingConfig = { includeThoughts:false };
+  const out = { contents:[{role:"user",parts}], generationConfig:cfg };
   // shortcut: inline inputs only; use Google's Files API if requests need to exceed 20 MB.
   if (new TextEncoder().encode(JSON.stringify(out)).length > 20000000)
     throw new Error("Gemini inline request exceeds 20 MB; use smaller reference images");
@@ -1862,196 +1663,96 @@ async function storeGeminiImage(url, abbr){
   return new URL(new URL(r.local || r.url).pathname, location.origin).href;
 }
 const GEMINI_IMAGE_RATIOS = ["1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9","21:9"];
-const geminiImage = (model, title, abbr, sizes, levels, search=false, wide=false) => ({
+// thoughts=false for the 2.5 model, which has no thinkingConfig to switch off.
+const geminiImage = (model, title, abbr, sizes, wide=false, thoughts=true) => ({
   title, geminiImage:model, abbr, prep:geminiImagePrep,
   shape:b => {
-    if (model === "gemini-3-pro-image") {
-      b.prompt = proPromptText(b);
-      Object.assign(b,{candidateCount:1,responseModalities:"IMAGE",includeThoughts:false});
-    }
+    b.prompt = proPromptText(b);
+    if (thoughts) b.includeThoughts = false;
     geminiImageShape(b);
   }, results:geminiImageResults,
-  promptText:model === "gemini-3-pro-image" ? proPromptText : null,
+  promptText:proPromptText,
   fields:[
-    ["prompt","textarea","Prompt",{def:"",rows:4,hint:"describe the edit; no image is needed for text-to-image. Put unwanted content in the prompt (no negative-prompt parameter)"}],
-    ...(model === "gemini-3-pro-image" ? PRO_PROMPT_VARIABLES : []),
+    ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required - describe the edit; no image is needed for text-to-image. Put unwanted content in the prompt (no negative-prompt parameter)"}],
+    ...PRO_PROMPT_VARIABLES,
     ["image","file","Source image",{hint:"optional - PNG, JPEG, WebP, HEIC or HEIF"}],
-    ["images","files","Additional reference images",{hint:"up to 14 images total; original Nano Banana works best with at most 3. Entire inline request must be under 20 MB"}],
-    ["aspectRatio","select","Aspect ratio",{opts:["",...GEMINI_IMAGE_RATIOS,...(wide ? ["1:4","4:1","1:8","8:1"] : [])],def:model === "gemini-3-pro-image" ? "9:16" : "",hint:"blank lets the model match the input"}],
-    ...(sizes ? [["imageSize","select","Image size",{opts:sizes,def:model === "gemini-3-pro-image" ? "2K" : "1K"}]] : []),
-    ["responseModalities","select","Response content",{opts:["TEXT,IMAGE","IMAGE"],def:model === "gemini-3-pro-image" ? "IMAGE" : "TEXT,IMAGE"}],
-    ...(levels ? [["thinkingLevel","select","Thinking level",{opts:["",...levels],def:"",hint:"blank uses the model default; thinking stays enabled"}]] : []),
-    ...(model === "gemini-2.5-flash-image" ? [] : [["includeThoughts","bool","Return thoughts",{def:false,hint:"thought images are excluded from saved results; response JSON remains in the console"}]]),
-    ["temperature","number","Temperature",{def:"",min:0,max:2,step:0.05,hint:"optional; blank uses the model default (recommended)"}],
-    ["topP","number","Top P",{def:"",min:0,max:1,step:0.01}],
-    ["topK","number","Top K",{def:"",min:1,step:1}],
-    ["seed","number","Seed",{def:"",min:0,max:2147483647,step:1,hint:"optional; best-effort reproducibility"}],
-    ["maxOutputTokens","number","Max output tokens",{def:"",min:1,max:model === "gemini-3.1-flash-lite-image" ? 4096 : 32768,step:1}],
-    ["candidateCount","number","Candidate count",{def:"",min:1,step:1,hint:"optional; model-dependent, not a guaranteed number of images"}],
-    ["stopSequences","json","Stop sequences (JSON)",{def:"",rows:2,hint:'optional string array, e.g. ["END"]'}],
-    ["presencePenalty","number","Presence penalty",{def:"",min:-2,max:2,step:0.1}],
-    ["frequencyPenalty","number","Frequency penalty",{def:"",min:-2,max:2,step:0.1}],
-    ["mediaResolution","select","Input media resolution",{opts:["","MEDIA_RESOLUTION_LOW","MEDIA_RESOLUTION_MEDIUM","MEDIA_RESOLUTION_HIGH"],def:"",hint:"optional; model-dependent"}],
-    ["systemInstruction","textarea","System instruction",{def:"",rows:2}],
-    ["safetySettings","json","Safety settings (JSON)",{def:"",rows:3,hint:'optional array of {category, threshold}; blank uses Google defaults'}],
-    ...(search ? [["tools","json","Search tools (JSON)",{def:"",rows:3,hint:wide ? 'optional: [{"googleSearch":{"searchTypes":{"webSearch":{},"imageSearch":{}}}}]' : 'optional: [{"googleSearch":{}}]; web search only on Pro'}]] : []),
-    ["history","json","Conversation history (JSON)",{def:"",rows:4,hint:"optional contents array before this turn; preserve returned model parts and thoughtSignature for multi-turn editing"}],
-    ["generationConfig","json","Advanced generation config (JSON)",{def:"",rows:4,hint:"optional object for every remaining REST generationConfig parameter. Explicit controls above take precedence; support varies by model"}],
-    ["requestOptions","json","Advanced request parameters (JSON)",{def:"",rows:4,hint:"optional REST request object: tools, toolConfig, labels, serviceTier, store, continuationToken, etc. Form contents/config take precedence. Unsupported model features return Google errors"}],
-  ].filter(([name]) => model !== "gemini-3-pro-image" ||
-    ["prompt","time_of_day","location","expression","wardrobe","image","images","aspectRatio","imageSize","seed"].includes(name)),
+    ["images","files","Reference images",{hint:"optional - up to 14 images total; the 2.5 model works best with at most 3. Entire request must be under 20 MB"}],
+    ["aspectRatio","select","Aspect ratio",{opts:["",...GEMINI_IMAGE_RATIOS,...(wide ? ["1:4","4:1","1:8","8:1"] : [])],def:"9:16",hint:"blank lets the model match the input"}],
+    ...(sizes ? [["imageSize","select","Resolution",{opts:sizes,def:sizes.includes("2K") ? "2K" : sizes[0]}]] : []),
+    SEED_FIELD(),
+  ],
 });
 const geminiImageModels = {
-  nb21:geminiImage("gemini-nano-banana-2.1","Nano Banana 2.1 - latest image generation and editing","nb21",["1K","2K","4K"],["MINIMAL","MEDIUM","HIGH"],true,true),
-  nb2:geminiImage("gemini-3.1-flash-image","Nano Banana 2 - Gemini 3.1 Flash Image","nb2",["512","1K","2K","4K"],["MINIMAL","HIGH"],true,true),
-  nb2lite:geminiImage("gemini-3.1-flash-lite-image","Nano Banana 2 Lite - fast 1K image editing","nb2lite",["1K"],["MINIMAL","HIGH"]),
-  nbpro:geminiImage("gemini-3-pro-image","Nano Banana Pro - Gemini 3 Pro Image","nbpro",["1K","2K","4K"],null,true),
-  nb:geminiImage("gemini-2.5-flash-image","Nano Banana - Gemini 2.5 Flash Image (legacy access required)","nb",null,null),
+  nb21:geminiImage("gemini-nano-banana-2.1","Nano Banana 2.1 - latest image generation and editing","nb21",["1K","2K","4K"],true),
+  nb2:geminiImage("gemini-3.1-flash-image","Nano Banana 2 - Gemini 3.1 Flash Image","nb2",["512","1K","2K","4K"],true),
+  nb2lite:geminiImage("gemini-3.1-flash-lite-image","Nano Banana 2 Lite - fast 1K image editing","nb2l",["1K"]),
+  nbpro:geminiImage("gemini-3-pro-image","Nano Banana Pro - Gemini 3 Pro Image","nbp",["1K","2K","4K"]),
+  nb:geminiImage("gemini-2.5-flash-image","Nano Banana - Gemini 2.5 Flash Image (legacy access required)","nb25",null,false,false),
 };
 
 const SERVICES = {
-  skin: {
-    title: "Realistic Skin Enhancement", base: `${API}/realistic-skin/v1`,
-    abbr: s => ({enhancorv1:"ev1", enhancorv3:"ev3", enhancorv4:"ev4", enhancorv4_base:"ev4b"}[s.model_version] || "skin"),
-    fields: [
-      ["img_url","file","Source image",{}],
-      ["model_version","select","Model version",{
-        opts:["enhancorv1","enhancorv3","enhancorv4","enhancorv4_base"], def:"enhancorv4", rerender:true,
-        hint:"v4 = Skin Editor 'Enhancor V4' (v4_fast). No enhancorv2 on the public API - see README"}],
-      ["enhancementMode","select","Enhancement mode",{
-        optsBy: s => SKIN_MODES[s.model_version], def:"standard",
-        when: s => SKIN_MODES[s.model_version].length > 1, rerender:true,
-        hint:"v1 only - v3/v4_base accept 'standard' alone, v4 ignores the field"}],
-      ["enhancementType","select","Enhancement type",{opts:["face","body"],def:"face"}],
-      ["skin_refinement_level","number","Skin refinement",{def:50,min:0,max:100}],
-      ["skin_realism_Level","number","Skin realism",{
-        when: s => !isV4(s) && s.model_version !== "enhancorv4_base",
-        by: s => isV3(s) ? {def:0.1,max:3,hint:"0-3 on v3"} : {def:1.7,max:5,hint:"0-5 on v1"},
-        step:0.1, min:0}],
-      ["portrait_depth","number","Portrait depth",{def:0.2,step:0.05,min:0.2,max:0.4,
-        when: s => isV3(s) || (s.model_version==="enhancorv1" && s.enhancementMode==="heavy"),
-        hint:"v3, or v1 in heavy mode"}],
-      ["output_resolution","number","Output resolution",{def:2048,min:1024,max:3072,when:isV3,hint:"v3 only"}],
-      ["mask_image_url","file","Mask image",{when:isV3,hint:"v3 only, optional"}],
-      ["mask_expand","number","Mask expand",{def:15,min:-20,max:20,when:isV3,hint:"v3 only"}],
-      // Undocumented v4 controls, recovered from their validator (see README).
-      ["enhancement_strength","select","Enhancement strength",{
-        opts:["subtle","realistic","pimple","freckle"], def:"realistic", when:isV4, rerender:true,
-        hint:"v4 only"}],
-      ["freckle_intensity","select","Freckle intensity",{
-        opts:[0,50,100], def:50, num:true,
-        when: s => isV4(s) && s.enhancement_strength==="freckle",
-        hint:"only when strength is 'freckle' - 0, 50 or 100 exactly"}],
-      ["fix_lighting_mode","bool","Fix lighting",{def:false,
-        when: s => isV4(s) && s.enhancement_strength==="realistic",
-        hint:"only when strength is 'realistic'"}],
-      ["fast_mode","bool","Fast mode",{def:false,when:isV4,hint:"v4 only"}],
-    ],
-    // Their own docs state v4 has no area control; the flags are ignored there.
-    areas: s => s.model_version==="enhancorv1" || isV3(s)
-  },
-  portrait: {
-    title: "Portrait Upscaler", base: `${API}/upscaler/v1`,
-    abbr: s => s.mode==="fast" ? "pupf" : "pup",
-    fields: [
-      ["img_url","file","Source image",{}],
-      ["mode","select","Mode",{opts:["fast","professional"],def:"professional"}],
-    ]
-  },
-  general: {
-    title: "General Image Upscaler", base: `${API}/image-upscaler/v1`,
-    abbr: "ups",
-    fields: [["img_url","file","Source image",{}]]
-  },
-  detailed: {
-    title: "Detailed (Upscale + Enhance)", base: `${API}/detailed/v1`,
-    abbr: "det",
-    fields: [["img_url","file","Source image",{}]]
-  },
-  // Stands in for the web app's "Seedream 5 Pro", which is NOT on this API - see README.
-  // Their app posts it to enhancor-server.vercel.app/api/kora/v1/generate behind a Firebase
-  // token with an encoded body. This is the nearest public equivalent: the same uncensored
-  // image-to-image editor, documented at 117.6 credits per output image.
-  imgeditor: {
-    title: "Image Editor (Full Access)", base: `${API}/enhancor-img-editor-full-access/v1`,
-    abbr: "imed",
-    fields: [
-      ["input_urls","files","Source images",{hint:"1-3 images, jpeg/png/webp, max 30 MB each"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4,hint:"editing instruction, max 5000 chars"}],
-      ["n","number","Output images",{def:1,min:1,max:4,hint:"117.6 credits each"}],
-      // Optional server-side, and a wrong pick reshapes the source - so blank stays blank.
-      ["image_size","select","Image size",{
-        opts:["","square_hd","square","portrait_4_3","portrait_16_9","landscape_4_3","landscape_16_9"],
-        def:"", hint:"leave blank to let the API keep the source proportions"}],
-      ["negative_prompt","text","Negative prompt",{def:"",hint:"max 500 chars, optional"}],
-      ["enable_prompt_expansion","bool","Prompt expansion",{def:true,hint:"LLM prompt rewrite - their default is on"}],
-    ]
-  },
-
   // --- fal.ai --------------------------------------------------------------
-  // `fal` instead of `base` switches the whole transport: queue.fal.run, Key auth,
-  // GET polling, and a provider-shaped result. Fields below are the complete input
-  // schema from fal's own OpenAPI document, not the marketing page.
-  // sync_mode is deliberately omitted on the two image editors below: it returns a data
-  // URI and keeps the job out of request history, which breaks the save-to-disk flow.
-  // (The video endpoints have no sync_mode in their schema at all.)
+  // `fal` switches the whole transport: queue.fal.run, Key auth, GET polling, and a
+  // provider-shaped result. Fields below come from fal's own OpenAPI documents.
+  // sync_mode is deliberately omitted on the image editors: it returns a data URI and keeps
+  // the job out of request history, which breaks the save-to-disk flow. Safety checkers are
+  // left at fal's default (on) - turning one off needs account authorisation anyway.
   seedream5edit: {
     title: "Seedream 5 Pro Edit (fal.ai)", fal: "bytedance/seedream/v5/pro/edit",
-    abbr: "sd5e",
+    abbr: "sd5pe",
     results: j => (j.images || []).map(i => i.url).filter(Boolean),
+    promptText: proPromptText,
     // image_size is a union: an enum string, or {width,height}. The chips carry "WxH",
     // which is the "custom" arm of that union, so every send takes the object form.
     shape: b => {
+      applyPromptVars(b);
       const [w,h] = String(b.image_size||"").split("x").map(Number);
       if (w && h) b.image_size = { width: w, height: h };
     },
     fields: [
-      ["image_urls","files","Reference images",{hint:"required - up to 10; past 10 only the last 10 are used"}],
       ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required - the edit instruction"}],
-      // Sent as the union's {width,height} arm - see shape() above. fal documents the
-      // total-pixel range as 1024x1024 to 2048x2048, so the 4.2 MP tier is over their
-      // ceiling and can come back rejected; it is kept because the model accepts it.
+      ...PRO_PROMPT_VARIABLES,
+      ["image_urls","files","Reference images",{hint:"required - up to 10; past 10 only the last 10 are used"}],
+      // fal documents the total-pixel range as 1024x1024 to 2048x2048, so the 4.2 MP tier is
+      // over their ceiling and can come back rejected; it is kept because the model accepts it.
       ["image_size","sizepick","Aspect ratio / resolution",{def:"1152x2048", opts:SD5_SIZES,
         hint:"pick the shape, then the pixels - 4.2 MP is above fal's documented ceiling"}],
       ["num_images","number","Number of images",{def:1,min:1,max:6,hint:"separate generations from the one prompt"}],
       ["output_format","select","Output format",{opts:["png","jpeg"],def:"jpeg"}],
-      ["enable_safety_checker","bool","Safety checker",{def:true,
-        hint:"turning it off needs account authorisation - unauthorised requests are checked anyway"}],
     ]
   },
   flux3edit: {
     title: "FLUX 3 Edit (fal.ai)", fal: "blackforestlabs/flux-3/edit-image",
     abbr: "fx3e",
     results: j => (j.images || []).map(i => i.url).filter(Boolean),
+    promptText: proPromptText,
+    // Prompt expansion (an LLM rewrite) is pinned off; safety_tolerance stays pinned at 4,
+    // the most permissive, as the form used to default it.
+    shape: b => { applyPromptVars(b); b.enable_prompt_expansion = false; b.safety_tolerance = 4; },
     fields: [
-      ["image_urls","files","Reference images",{hint:"required - up to 10, ordered image 1-10; min 256px/side, over 4 MP is downscaled"}],
       ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required - the edit instruction"}],
+      ...PRO_PROMPT_VARIABLES,
+      ["image_urls","files","Reference images",{hint:"required - up to 10, ordered image 1-10; min 256px/side, over 4 MP is downscaled"}],
       ["aspect_ratio","select","Aspect ratio",{
         opts:["auto","21:9","2:1","16:9","3:2","7:5","4:3","5:4","1:1","4:5","3:4","5:7","2:3","9:16","1:2"], def:"auto",
         hint:"auto takes the aspect ratio from the first reference image"}],
       ["resolution","select","Resolution",{opts:["512sq","768sq","1k","2k","4k"],def:"2k",hint:"4k can take several minutes"}],
-      ["safety_tolerance","select","Safety tolerance",{opts:[0,1,2,3,4],num:true,def:4,hint:"0 strictest, 4 most permissive"}],
-      ["enable_prompt_expansion","bool","Prompt expansion",{def:true,hint:"LLM rewrite that keeps intent and reference roles"}],
       ["output_format","select","Output format",{opts:["jpeg","png"],def:"jpeg"}],
-      // version is omitted: fal's OpenAPI pins it to const "latest" (the only legal value and
-      // the server default), so a control for it could only ever send an invalid value.
+      // version is omitted: fal's OpenAPI pins it to const "latest".
     ]
   },
-  // Bria FIBO Edit 1.5 Expand, replacing the earlier Bria Expand. The six placement fields
-  // are assembled into the three [w,h] / [x,y] pairs fal wants by shape(); fit() pre-fills
-  // them off the measured source. negative_prompt is intentionally absent - fibo-1.5 refuses
-  // any request that carries it.
+  // Bria FIBO Edit 1.5 Expand. The six placement fields are assembled into the three [w,h] /
+  // [x,y] pairs fal wants by shape(); fit() pre-fills them off the measured source.
+  // negative_prompt is intentionally absent - fibo-1.5 refuses any request that carries it.
   fiboexpand: {
     title: "Bria FIBO Expand 1.5 (fal.ai)", fal: "bria/fibo-edit-1.5/expand",
-    abbr: "fibx",
+    abbr: "fibo15x",
     results: j => j.image && j.image.url ? [j.image.url] : [],
+    promptText: proPromptText,
     // Contain-fit the source inside the radio-selected canvas as it lands: scale it to 75% of
-    // whichever canvas axis binds first, so it fits whole on BOTH axes, then centre it. Scaling
-    // to the binding axis keeps orig_x/orig_y >= 0, so no part of the source is ever cropped -
-    // the old rule scaled the source's own longer side and drove the origin negative whenever
-    // the source was less elongated than the canvas on the other axis. Also re-called from the
-    // orientation/resolution radios with the current orig_w/orig_h (which carry the source's
-    // aspect ratio), so the placement re-centres whole into the new canvas.
+    // whichever canvas axis binds first, so it fits whole on BOTH axes, then centre it. Also
+    // re-called from the orientation/resolution radios with the current orig_w/orig_h (which
+    // carry the source's aspect ratio), so the placement re-centres whole into the new canvas.
     fit: (s, w, h) => {
       const [cw, ch] = fiboCanvas(s);
       const scale = 0.75 * Math.min(cw / w, ch / h);
@@ -2060,50 +1761,44 @@ const SERVICES = {
       s.orig_x = Math.round((cw - s.orig_w)/2);
       s.orig_y = Math.round((ch - s.orig_h)/2);
     },
-    // Bria takes three [x,y]/[w,h] pairs. canvas_size is derived from the orientation+resolution
-    // radios (always present); the placement pair is only sent when both halves are filled.
+    // canvas_size is derived from the orientation+resolution radios (always present); each
+    // placement pair is all-or-nothing - half a pair serialises as [1200,null], which fal rejects.
     shape: b => {
+      applyPromptVars(b);
       b.canvas_size = fiboCanvas(b);
-      // Each placement pair is all-or-nothing: half a pair would serialise as [1200,null] and
-      // fal rejects that with a shape error instead of the plain "field required" it should give.
       if (b.orig_w !== undefined && b.orig_h !== undefined) b.original_image_size = [b.orig_w, b.orig_h];
       if (b.orig_x !== undefined && b.orig_y !== undefined) b.original_image_location = [b.orig_x, b.orig_y];
       ["orientation","resolution","orig_w","orig_h","orig_x","orig_y"].forEach(k => delete b[k]);
     },
     fields: [
+      ["prompt","textarea","Prompt",{def:"",rows:3,hint:"optional - describe what fills the new area; omit to just extend"}],
+      ...PRO_PROMPT_VARIABLES,
       ["image_url","file","Source image",{hint:"required"}],
-      // Two radios stand in for the old freehand canvas boxes - orientation x resolution picks
-      // one of four fixed canvases. rerender redraws the auto-fitted placement fields below.
+      ["aspect_ratio","select","Aspect ratio",{
+        opts:["","1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9"], def:"",
+        hint:"optional - when set it overrides the placement fields below"}],
       ["orientation","radio","Orientation",{opts:["Portrait","Landscape"],def:"Portrait",rerender:true,
         hint:"required - the shape of the output canvas"}],
       ["resolution","radio","Resolution",{opts:["2K","4K"],def:"2K",rerender:true,
         hint:"required - portrait: 2K is 1080x1920, 4K is 2160x3840; landscape swaps each to WxH"}],
-      ["aspect_ratio","select","Aspect ratio",{
-        opts:["","1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9"], def:"",
-        hint:"optional - when set it overrides the placement fields below"}],
       ["orig_w","number","Original width",{def:"",min:1,max:5000,
         hint:"auto-fitted to sit fully inside the canvas; override to resize the source"}],
       ["orig_h","number","Original height",{def:"",min:1,max:5000,hint:"optional - pairs with original width"}],
       ["orig_x","number","Original X",{def:"",hint:"auto-centred so the whole source stays inside the canvas; override to move it"}],
       ["orig_y","number","Original Y",{def:"",hint:"optional - pairs with original X"}],
-      ["prompt","textarea","Prompt",{def:"",rows:3,hint:"optional - describe what fills the new area; omit to just extend"}],
-      ["seed","number","Seed",{def:"",min:0,max:2147483647,hint:"optional - blank is random; reuse a seed to reproduce a result"}],
       ["retain_original_quality","bool","Retain original quality",{def:false,hint:"keeps the source pixels at full resolution; off gives a uniformly soft result"}],
       ["preserve_alpha","bool","Preserve alpha",{def:true,hint:"keeps input transparency by extending edges outward; off flattens to RGB"}],
-      ["return_model_output","bool","Return model output",{def:false,hint:"diagnostic - also returns the pre-composite frame"}],
+      SEED_FIELD(),
     ]
   },
   // FLUX 2 Pro outpaint - fal's own endpoint, not Bria. Pure outpaint: no prompt and no
   // canvas geometry, just four per-side pixel margins the model fills contextually.
-  // sync_mode stays omitted for the same reason as the editors above (data URI breaks save).
   fluxoutpaint: {
     title: "FLUX 2 Pro Outpaint (fal.ai)", fal: "fal-ai/flux-2-pro/outpaint",
-    abbr: "fx2o",
+    abbr: "fx2po",
     results: j => (j.images || []).map(i => i.url).filter(Boolean),
-    // Auto-fit as the source lands. There is no canvas field here - the canvas is the source
-    // plus the four margins - so expanding each side by 1/6 of that axis seats the source at
-    // 75% of the canvas on both axes, centred (canvas keeps the source's aspect ratio). fal
-    // downscales the output to its 4.2 MP ceiling; 75% is a ratio, so it survives that.
+    // Expanding each side by 1/6 of that axis seats the source at 75% of the canvas on both
+    // axes, centred. fal downscales to its 4.2 MP ceiling; 75% is a ratio, so it survives that.
     fit: (s, w, h) => {
       s.expand_left = s.expand_right = Math.round(w / 6);
       s.expand_top  = s.expand_bottom = Math.round(h / 6);
@@ -2117,21 +1812,18 @@ const SERVICES = {
       ["mode","select","Mode",{opts:["high","fast"],def:"high",
         hint:"high is highest fidelity; fast is quicker and may be lower fidelity"}],
       ["auto_crop","bool","Auto-crop",{def:false,hint:"crops the source when the expanded canvas can't fully contain it"}],
-      ["enable_safety_checker","bool","Safety checker",{def:true,hint:"turning it off needs account authorisation"}],
       ["output_format","select","Output format",{opts:["jpeg","png"],def:"jpeg"}],
     ]
   },
 
   // --- bria.ai -------------------------------------------------------------
-  // `bria` instead of `base`/`fal` posts to engine.prod.bria-api.com with api_token auth.
-  // The submit returns {request_id, status_url}; trackBria polls status for result.image_url.
-  // `image` takes the dropped file's public URL, same as fal's image_url. results() reads the
-  // status/sync shape { result: { image_url } }, which is identical on all four routes.
+  // `bria` posts to engine.prod.bria-api.com with api_token auth. The submit returns
+  // {request_id, status_url}; trackBria polls status for result.image_url.
   briarelight: {
-    title: "Relight (bria.ai)", bria: "relight", abbr: "rlt",
+    title: "Relight (bria.ai)", bria: "relight", abbr: "brlt",
     results: j => j.result && j.result.image_url ? [j.result.image_url] : [],
     fields: [
-      ["image","file","Source image",{hint:"required - URL or dropped file; jpeg/png/webp"}],
+      ["image","file","Source image",{hint:"required - jpeg/png/webp"}],
       ["light_type","select","Light type",{
         opts:["midday","blue hour light","low-angle sunlight","sunrise light",
               "spotlight on subject, keep background settings","overcast light",
@@ -2145,17 +1837,17 @@ const SERVICES = {
     ]
   },
   briaenhance: {
-    title: "Enhance (bria.ai)", bria: "enhance", abbr: "enh",
+    title: "Enhance (bria.ai)", bria: "enhance", abbr: "benh",
     results: j => j.result && j.result.image_url ? [j.result.image_url] : [],
     fields: [
       ["image","file","Source image",{hint:"required - jpeg/png/webp"}],
-      ["seed","number","Seed",{def:"",min:0,max:2147483647,hint:"optional - blank is random; reuse a seed to reproduce a result"}],
       ["preserve_alpha","bool","Preserve alpha",{def:true,hint:"keeps input transparency; off flattens to opaque"}],
+      SEED_FIELD(),
     ]
   },
   // Pure upscale - preserves content, adds no detail (unlike Enhance). Max output 8192x8192.
   briaupres: {
-    title: "Increase Resolution (bria.ai)", bria: "increase_resolution", abbr: "ures",
+    title: "Increase Resolution (bria.ai)", bria: "increase_resolution", abbr: "bures",
     results: j => j.result && j.result.image_url ? [j.result.image_url] : [],
     fields: [
       ["image","file","Source image",{hint:"required - jpeg/png/webp, output up to 8192x8192"}],
@@ -2167,14 +1859,12 @@ const SERVICES = {
   },
 
   // --- bria.ai automotive (v1) ---------------------------------------------
-  // `briav1` posts to the v1 product/vehicle base (api_token auth, same host). These are
-  // synchronous and return the result at top-level `url`, so they ride the sync image branch
-  // rather than trackBria. The image field is image_url here, not image.
-  // Reflections needs per-region binary masks: the five accepted regions each get a file
-  // field, assembled into the `masks` object by shape(). Masks come from the segment route
-  // or are supplied by hand; the endpoint 500s with none.
+  // `briav1` posts to the v1 product/vehicle base. These are synchronous and return the
+  // result at top-level `url`, so they ride the sync image branch rather than trackBria.
+  // Reflections needs per-region binary masks, assembled into `masks` by shape(); the
+  // endpoint 500s with none.
   briareflections: {
-    title: "Vehicle Reflections (bria.ai)", briav1: "generate_reflections", abbr: "vrfl",
+    title: "Vehicle Reflections (bria.ai)", briav1: "generate_reflections", abbr: "bvrfl",
     results: j => j.url ? [j.url] : [],
     shape: b => {
       const m = {};
@@ -2184,320 +1874,131 @@ const SERVICES = {
       if (Object.keys(m).length) b.masks = m;
     },
     fields: [
-      ["image_url","file","Vehicle shot",{hint:"required - jpeg/png/webp, max 12 MB"}],
+      ["image_url","file","Source image",{hint:"required - the vehicle shot; jpeg/png/webp, max 12 MB"}],
       ["windshield","file","Mask: windshield",{hint:"optional - binary PNG mask for this region"}],
       ["rear_window","file","Mask: rear window",{hint:"optional - binary PNG mask"}],
       ["side_windows","file","Mask: side windows",{hint:"optional - binary PNG mask"}],
       ["body","file","Mask: body",{hint:"optional - binary PNG mask"}],
       ["wheels","file","Mask: wheels",{hint:"optional - binary PNG mask. Supply at least one mask or the API errors"}],
-      ["seed","number","Seed",{def:"",min:0,max:2147483647,hint:"optional - blank is random; reuse a seed to reproduce a result"}],
+      SEED_FIELD(),
     ]
   },
   briaharmonize: {
-    title: "Vehicle Harmonize (bria.ai)", briav1: "harmonize", abbr: "vhrm",
+    title: "Vehicle Harmonize (bria.ai)", briav1: "harmonize", abbr: "bvhrm",
     results: j => j.url ? [j.url] : [],
     // Presets are space-separated at the API ("cold day"), not hyphenated as the docs show.
     fields: [
-      ["image_url","file","Vehicle shot",{hint:"required - jpeg/png/webp"}],
+      ["image_url","file","Source image",{hint:"required - the vehicle shot; jpeg/png/webp"}],
       ["preset","select","Lighting preset",{opts:["warm day","cold day","warm night","cold night"],def:"warm day",
         hint:"harmonises the vehicle's lighting to the chosen scene"}],
     ]
   },
   // --- bfl.ai (Black Forest Labs) ------------------------------------------
-  // `bfl` instead of `base`/`fal` posts to api.bfl.ai/v1 with x-key auth. Submit returns
-  // {id, polling_url}; trackBfl polls that URL for result.sample on status "Ready". Fields
-  // and ranges are from bfl's own API reference (read 21/10/2026).
-  // Kontext's input_image takes "base64 OR URL", so it rides the app's normal uploaded-URL
-  // path. Expand's image is base64-only, so bflExpandPrep inlines it before the send.
+  // `bfl` posts to api.bfl.ai/v1 with x-key auth. Submit returns {id, polling_url}; trackBfl
+  // polls that URL for result.sample on status "Ready". Prompt upsampling (an LLM rewrite) is
+  // pinned off and safety_tolerance pinned at 2, the values the forms used to default to.
   bflkontext: {
-    title: "FLUX.1 Kontext [pro] (bfl.ai)", bfl: "flux-kontext-pro", abbr: "kntx",
-    shape: b => applyPromptVars(b),
+    title: "FLUX.1 Kontext [pro] (bfl.ai)", bfl: "flux-kontext-pro", abbr: "fx1kp",
+    shape: b => { applyPromptVars(b); b.prompt_upsampling = false; b.safety_tolerance = 2; },
     promptText: proPromptText,
     results: j => j.result && j.result.sample ? [j.result.sample] : [],
     fields: [
-      ["input_image","file","Source image",{hint:"required here - the image to edit (base64 or URL)"}],
       ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required - the edit instruction"}],
       ...PRO_PROMPT_VARIABLES,
+      ["input_image","file","Source image",{hint:"required - the image to edit"}],
       ["aspect_ratio","select","Aspect ratio",{
         opts:["","21:9","16:9","3:2","4:3","1:1","3:4","2:3","9:16","9:21"], def:"",
         hint:"optional - blank keeps the source aspect ratio (allowed 21:9 to 9:21)"}],
-      ["prompt_upsampling","bool","Prompt upsampling",{def:false,hint:"rewrites the prompt for more creative output"}],
       ["output_format","select","Output format",{opts:["png","jpeg","webp"],def:"png"}],
-      ["safety_tolerance","select","Safety tolerance",{opts:[0,1,2,3,4,5,6],num:true,def:2,hint:"0 strictest, 6 most permissive"}],
-      ["seed","number","Seed",{def:"",min:0,max:4294967295,hint:"optional - blank is random; reuse a seed to reproduce a result"}],
+      SEED_FIELD(4294967295),
     ]
   },
   // FLUX.1 Expand [pro] - bfl's native outpaint, the bfl.ai twin of the fal FLUX 2 Pro
-  // Outpaint tab: four per-side pixel margins (0-2048) the model fills. bfl has no FLUX.2
-  // outpaint of its own, so this 1.0 Expand route is the closest same-shape equivalent.
+  // Outpaint tab. Its image is base64-only, so bflExpandPrep inlines it before the send.
   bflexpand: {
-    title: "FLUX.1 Expand [pro] (bfl.ai)", bfl: "flux-pro-1.0-expand", abbr: "bxpd",
+    title: "FLUX.1 Expand [pro] (bfl.ai)", bfl: "flux-pro-1.0-expand", abbr: "fx1xp",
     results: j => j.result && j.result.sample ? [j.result.sample] : [],
     prep: bflExpandPrep,
-    // Same auto-fit as the fal outpaint tab: expand each side by 1/6 of its axis so the
-    // source seats at 75% of the canvas, centred (capped at bfl's 2048px-per-side ceiling).
+    shape: b => { applyPromptVars(b); b.prompt_upsampling = false; b.safety_tolerance = 2; },
+    promptText: proPromptText,
+    // Same auto-fit as the fal outpaint tab (capped at bfl's 2048px-per-side ceiling).
     fit: (s, w, h) => {
       s.top = s.bottom = Math.min(2048, Math.round(h / 6));
       s.left = s.right = Math.min(2048, Math.round(w / 6));
     },
     fields: [
+      ["prompt","textarea","Prompt",{def:"",rows:3,hint:"optional - describe what fills the new area; omit to just extend"}],
+      ...PRO_PROMPT_VARIABLES,
       ["image","file","Source image",{hint:"required - the image to expand outward"}],
       ["top","number","Expand top (px)",{def:256,min:0,max:2048,hint:"pixels added above; 0 keeps that edge"}],
       ["bottom","number","Expand bottom (px)",{def:256,min:0,max:2048,hint:"pixels added below"}],
       ["left","number","Expand left (px)",{def:256,min:0,max:2048,hint:"pixels added to the left"}],
       ["right","number","Expand right (px)",{def:256,min:0,max:2048,hint:"pixels added to the right"}],
-      ["prompt","textarea","Prompt",{def:"",rows:3,hint:"optional - describe what fills the new area; omit to just extend"}],
       ["steps","number","Steps",{def:50,min:15,max:50,hint:"15-50; more steps is slower, higher fidelity"}],
       ["guidance","number","Guidance",{def:60,min:1.5,max:100,hint:"1.5-100; how closely to follow the prompt"}],
-      ["prompt_upsampling","bool","Prompt upsampling",{def:false,hint:"rewrites the prompt for more creative output"}],
       ["output_format","select","Output format",{opts:["jpeg","png","webp"],def:"jpeg"}],
-      ["safety_tolerance","select","Safety tolerance",{opts:[0,1,2,3,4,5,6],num:true,def:2,hint:"0 strictest, 6 most permissive"}],
-      ["seed","number","Seed",{def:"",min:0,max:4294967295,hint:"optional - blank is random; reuse a seed to reproduce a result"}],
+      SEED_FIELD(4294967295),
     ]
   },
 
-  // Both video endpoints below return {video:{url}}, and duration is a *string* enum in
-  // fal's schema, not an integer - a number field would 422. Endpoint ids and enums read
-  // off fal's OpenAPI document on 16/08/2026.
+  // fal video endpoints return {video:{url}}, and duration is a *string* enum in fal's
+  // schema - a number field would 422. Audio is pinned off on every model.
   seedance15fal: {
     title: "Seedance 1.5 Pro i2v (fal.ai)", fal: "fal-ai/bytedance/seedance/v1.5/pro/image-to-video",
     abbr: "sd15",
     results: j => j.video && j.video.url ? [j.video.url] : [],
+    shape: b => { b.generate_audio = false; },
     fields: [
-      ["image_url","file","Source image",{hint:"required - the first frame"}],
       ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required"}],
-      ["end_image_url","file","End image",{hint:"optional - the frame the video ends on"}],
-      ["duration","select","Duration (s)",{opts:["4","5","6","7","8","9","10","11","12"],def:"5"}],
+      ["image_url","file","First frame",{hint:"required - the frame the video opens on"}],
+      ["end_image_url","file","Last frame",{hint:"optional - the frame the video ends on"}],
+      ["aspect_ratio","select","Aspect ratio",{opts:["21:9","16:9","4:3","1:1","3:4","9:16","auto"],def:"9:16",
+        hint:"auto follows the first frame"}],
       ["resolution","select","Resolution",{opts:["480p","720p","1080p"],def:"720p",
         hint:"480p is fastest, 1080p is highest quality"}],
-      // Defaults deliberately match the ModelArk tab rather than fal's own (16:9, audio on,
-      // camera free), so the two tabs are a like-for-like run out of the box.
-      ["aspect_ratio","select","Aspect ratio",{opts:["21:9","16:9","4:3","1:1","3:4","9:16","auto"],def:"9:16",
-        hint:"auto follows the source image"}],
-      ["generate_audio","bool","Generate audio",{def:false}],
+      ["duration","select","Duration (s)",{opts:["4","5","6","7","8","9","10","11","12"],def:"5"}],
       ["camera_fixed","bool","Fix camera",{def:true,hint:"locks the camera position"}],
-      ["seed","number","Seed",{def:"",min:-1,max:2147483647,hint:"optional - blank is random, -1 also means random"}],
-      ["enable_safety_checker","bool","Safety checker",{def:true,
-        hint:"turning it off needs account authorisation - unauthorised requests are checked anyway"}],
+      SEED_FIELD(),
     ]
   },
   kling26fal: {
-    // No aspect_ratio and no seed on this endpoint - the start image sets the framing.
+    // No aspect_ratio and no seed on this endpoint - the first frame sets the framing.
     title: "Kling 2.6 Pro i2v (fal.ai)", fal: "fal-ai/kling-video/v2.6/pro/image-to-video",
-    abbr: "kv26",
+    abbr: "k26-fal",
     results: j => j.video && j.video.url ? [j.video.url] : [],
+    shape: b => { b.generate_audio = false; },
     fields: [
-      ["start_image_url","file","Start image",{
-        hint:"required - max 10 MB, min 300x300, aspect ratio 0.40-2.50"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"required - <<<voice_1>>> / <<<voice_2>>> reference the voice IDs below"}],
-      ["end_image_url","file","End image",{hint:"optional - same limits as the start image. "
-        + KL_TAIL_FAL}],
-      ["duration","select","Duration (s)",{opts:["5","10"],def:"10"}],
+      ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required"}],
       ["negative_prompt","text","Negative prompt",{def:"blur, distort, and low quality"}],
-      ["generate_audio","bool","Generate audio",{def:false,
-        hint:"native Chinese/English speech - other languages are translated to English"}],
-      ["voice_ids","json","Voice IDs",{def:"",rows:2,
-        hint:'optional ["voice_id_1","voice_id_2"] - max 2, from fal-ai/kling-video/create-voice'}],
+      ["start_image_url","file","First frame",{
+        hint:"required - max 10 MB, min 300x300, aspect ratio 0.40-2.50"}],
+      ["end_image_url","file","Last frame",{hint:"optional - same limits as the first frame. " + KL_TAIL_FAL}],
+      ["duration","select","Duration (s)",{opts:["5","10"],def:"10"}],
     ]
   },
   kling25tfal: {
-    // Fields read off fal's OpenAPI document on 02/09/2026: no resolution, aspect ratio,
-    // audio or seed on this endpoint - the start image sets the framing.
+    // No resolution, aspect ratio, audio or seed on this endpoint - the first frame sets the framing.
     title: "Kling 2.5 Turbo i2v (fal.ai)", fal: "fal-ai/kling-video/v2.5-turbo/pro/image-to-video",
-    abbr: "kv25",
+    abbr: "k25t-fal",
     results: j => j.video && j.video.url ? [j.video.url] : [],
     fields: [
-      ["image_url","file","Start image",{hint:"required - the first frame"}],
       ["prompt","textarea","Prompt",{def:"",rows:4,hint:"required - max 2500 chars"}],
-      ["tail_image_url","file","End image",{hint:"optional - the frame the video ends on. " + KL_TAIL_FAL}],
-      ["duration","select","Duration (s)",{opts:["5","10"],def:"10"}],
       ["negative_prompt","text","Negative prompt",{def:"blur, distort, and low quality",hint:"max 2500 chars"}],
+      ["image_url","file","First frame",{hint:"required - the frame the video opens on"}],
+      ["tail_image_url","file","Last frame",{hint:"optional - the frame the video ends on. " + KL_TAIL_FAL}],
+      ["duration","select","Duration (s)",{opts:["5","10"],def:"10"}],
       ["cfg_scale","number","Prompt adherence",{def:0.5,min:0,max:1,step:0.05,
         hint:"cfg_scale 0-1 - higher follows the prompt harder and leaves the model less room"}],
     ]
   },
-  // Now documented: /api/enhancor-video-pro/v1 (the old /api/seedance-2/v1 path still
-  // answers - same validator, same errors). model_version is gone from the schema and
-  // still unvalidated if sent, so the tab no longer offers it (see README).
-  seedance: {
-    title: "Seedance 2.0 Unrestricted (video)", base: `${API}/enhancor-video-pro/v1`,
-    abbr: "sd2",
-    fields: [
-      ["type","select","Type",{opts:["image-to-video","text-to-video"],def:"image-to-video",rerender:true}],
-      ["mode","select","Mode",{
-        opts:["first_n_last_frames","multi_reference","extend","multi_frame","lipsyncing","voice_clone","ugc"],
-        def:"first_n_last_frames", when:isI2V, rerender:true, hint:"image-to-video only"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4, when: s => !vmode(s,"multi_frame"),
-        hint:"@image1 / @video1 / @audio1 reference the uploads below; @omni-character:char_... a saved character"}],
-      ["multi_frame_prompts","json","Multi-frame prompts",{
-        when: s => vmode(s,"multi_frame"), rows:6,
-        def:'[\n  {"prompt": "Wide establishing shot", "duration": 5},\n  {"prompt": "Camera pushes in", "duration": 5}\n]',
-        hint:"replaces prompt and duration - segment durations must sum to 4-15s"}],
-      ["first_frame_image","file","First frame",{when: s => vmode(s,"first_n_last_frames")}],
-      ["last_frame_image","file","Last frame",{when: s => vmode(s,"first_n_last_frames"),
-        hint:"optional - set to the same image to return to the opening pose"}],
-      ["lipsyncing_audio","file","Lip-sync audio",{
-        when: s => isI2V(s) && ["lipsyncing","voice_clone"].includes(s.mode),
-        hint:"mp3/wav - required for lipsyncing and voice_clone"}],
-      ["products","files","Product images",{when: s => vmode(s,"ugc"), hint:"@product_image1... - ugc only"}],
-      ["influencers","files","Influencer images",{when: s => vmode(s,"ugc"),
-        hint:"@influencer_image1... - products + influencers max 9 images"}],
-      ["images","files","Reference images",{when: s => isI2V(s) && s.mode!=="ugc", hint:"max 9 - @image1, @image2..."}],
-      ["videos","files","Reference videos",{when:isI2V, hint:"max 3, under 15s combined - @video1..."}],
-      ["audios","files","Reference audio",{when:isI2V, hint:"max 3, under 15s combined - @audio1..."}],
-      ["duration","number","Duration (s)",{def:12,min:4,max:15, when: s => !vmode(s,"multi_frame")}],
-      ["resolution","select","Resolution",{opts:["480p","720p","1080p","4k"],def:"720p",hint:"1080p and 4k need fast mode off"}],
-      ["aspect_ratio","select","Aspect ratio",{opts:["9:16","16:9","4:3","3:4","1:1","21:9"],def:"9:16"}],
-      ["fast_mode","bool","Fast mode",{def:false,hint:"must be off for 1080p / 4k"}],
-      ["full_access","bool","Full access",{def:false,hint:"on when the generation involves human faces"}],
-      ["is_uncensored","bool","Uncensored",{def:false,hint:"on when the generation is NSFW"}],
-    ]
-  },
-  // Enumerations below were read off the live validators on 13/08/2026, not the doc page -
-  // their published schema and the validator disagree in places (see README).
-  seedance25: {
-    title: "Seedance 2.5 Unrestricted (video)", base: `${API}/seedance2.5/v1`,
-    abbr: "sd25",
-    fields: [
-      ["mode","select","Mode",{
-        opts:["text_to_video","first_n_last_frames","multi_reference","edit","extend","multi_frame","lipsyncing","voice_clone","ugc"],
-        def:"text_to_video", rerender:true,
-        hint:"there is no `type` field on this endpoint - mode alone picks the workflow"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4, when: s => s.mode!=="multi_frame",
-        hint:"@image1 / @video1 / @audio1 reference the uploads below"}],
-      ["multi_frame_prompts","json","Multi-frame prompts",{
-        when: s => s.mode==="multi_frame", rows:6,
-        def:'[\n  {"prompt": "Wide establishing shot", "duration": 5},\n  {"prompt": "Camera pushes in", "duration": 5}\n]',
-        hint:"replaces prompt and duration - segment durations must sum to 4-30s"}],
-      ["first_frame_image","file","First frame",{when: s => s.mode==="first_n_last_frames"}],
-      ["last_frame_image","file","Last frame",{when: s => s.mode==="first_n_last_frames", hint:"optional"}],
-      ["images","files","Reference images",{
-        when: s => smode(s,"multi_reference","edit","extend","multi_frame","lipsyncing","voice_clone"),
-        hint:"max 30 - required for lipsyncing / voice_clone, at least one reference for multi_reference"}],
-      ["videos","files","Reference videos",{
-        when: s => smode(s,"multi_reference","edit","extend","multi_frame"),
-        hint:"max 10, under 30s combined - required for edit / extend"}],
-      ["audios","files","Reference audio",{
-        when: s => smode(s,"multi_reference","edit","extend","multi_frame"),
-        hint:"max 10, under 30s combined"}],
-      ["lipsyncing_audio","file","Lip-sync audio",{
-        when: s => smode(s,"lipsyncing","voice_clone"), hint:"mp3/wav/m4a, 30s max"}],
-      ["products","files","Product images",{when: s => s.mode==="ugc"}],
-      ["influencers","files","Influencer images",{when: s => s.mode==="ugc",
-        hint:"products + influencers max 30"}],
-      // edit is fixed at -1 (output matches the input clip). Pinning max to -1 makes the
-      // renderer's clamp rewrite a carried-over 12 rather than sending a payload that 400s.
-      ["duration","number","Duration (s)",{when: s => s.mode!=="multi_frame",
-        by: s => s.mode==="edit"
-          ? {def:-1, min:-1, max:-1, hint:"edit is fixed at -1 - the output matches the input clip"}
-          : {def:12, min:-1, max:30, hint:"4-30, or -1 for auto"}}],
-      ["resolution","select","Resolution",{opts:["480p","720p"],def:"720p"}],
-      // The narrowed list needs a matching default, or the carried-over 9:16 is neither
-      // selectable nor replaced and the select renders blank.
-      ["aspect_ratio","select","Aspect ratio",{def:"9:16",
-        optsBy: s => smode(s,"edit","extend","first_n_last_frames")
-          ? ["adaptive"] : ["21:9","16:9","4:3","1:1","3:4","9:16","adaptive"],
-        by: s => smode(s,"edit","extend","first_n_last_frames") ? {def:"adaptive"} : {},
-        hint:"forced to adaptive on edit / extend / first_n_last_frames"}],
-      ["output_format","select","Output format",{opts:["mp4","mov"],def:"mp4",
-        hint:"their default is mov on edit / extend - unvalidated, so this is a request"}],
-      ["pass_faces","bool","Human faces",{def:false,hint:"on when the generation involves human faces"}],
-      ["full_access","bool","Full access",{def:false,hint:"on when the generation is NSFW"}],
-    ]
-  },
-  minimax: {
-    title: "MiniMax H3 (video)", base: `${API}/minimax-h3/v1`,
-    abbr: "mmh3",
-    fields: [
-      ["type","select","Type",{opts:["image-to-video","text-to-video"],def:"image-to-video",rerender:true}],
-      ["mode","select","Mode",{opts:["multi_reference","first_n_last_frames"],
-        def:"multi_reference", when:isI2V, rerender:true, hint:"image-to-video only"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"@image1 / @video1 / @audio1 reference the uploads below"}],
-      ["first_frame_image","file","First frame",{when: s => vmode(s,"first_n_last_frames")}],
-      ["last_frame_image","file","Last frame",{when: s => vmode(s,"first_n_last_frames"),hint:"optional"}],
-      ["images","files","Reference images",{when: s => vmode(s,"multi_reference"),
-        hint:"max 9 - @image1, @image2..."}],
-      ["videos","files","Reference videos",{when: s => vmode(s,"multi_reference"),
-        hint:"max 3, under 15s combined - @video1..."}],
-      ["audios","files","Reference audio",{when: s => vmode(s,"multi_reference"),
-        hint:"max 3, under 15s combined - @audio1..."}],
-      ["duration","number","Duration (s)",{def:12,min:4,max:15}],
-      ["resolution","select","Resolution",{opts:["768p","2k"],def:"768p",hint:"768p or 2k - no 480p/1080p here"}],
-      ["aspect_ratio","select","Aspect ratio",{opts:["21:9","16:9","4:3","1:1","3:4","9:16"],def:"9:16"}],
-    ]
-  },
-  seedmini: {
-    title: "Seed Mini (video)", base: `${API}/seed-mini/v1`,
-    abbr: "smin",
-    fields: [
-      ["type","select","Type",{opts:["image-to-video","text-to-video"],def:"image-to-video",rerender:true,
-        hint:"no mode field on this endpoint - text-to-video rejects every media field"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4,
-        hint:"@image1 / @video1 / @audio1 reference the uploads below"}],
-      // Frames and reference lists are mutually exclusive here and the API rejects a mix,
-      // so both groups are shown and whichever is left empty is not sent.
-      ["first_frame_image","file","First frame",{when:isI2V,
-        hint:"frame fields and the reference lists are mutually exclusive - fill one group only"}],
-      ["last_frame_image","file","Last frame",{when:isI2V,hint:"optional, needs a first frame"}],
-      ["images","files","Reference images",{when:isI2V,
-        hint:"max 9, png/jpeg - leave the frame fields empty to use these"}],
-      ["videos","files","Reference videos",{when:isI2V,hint:"max 3, under 15s combined"}],
-      ["audios","files","Reference audio",{when:isI2V,hint:"max 3, under 15s combined"}],
-      ["duration","number","Duration (s)",{def:12,min:4,max:15}],
-      ["resolution","select","Resolution",{opts:["480p","720p"],def:"720p"}],
-      ["aspect_ratio","select","Aspect ratio",{opts:["21:9","16:9","4:3","1:1","3:4","9:16"],def:"9:16"}],
-      ["generate_audio","bool","Generate audio",{def:true}],
-      ["full_access","bool","Full access",{def:false,hint:"on when the generation involves human faces"}],
-      ["is_uncensored","bool","Uncensored",{def:false,hint:"on when the generation is NSFW"}],
-    ]
-  },
-  klingv3: {
-    title: "Kling 3.0 (video)", base: `${API}/kling-v3/v1`,
-    abbr: s => s.mode==="standard" ? "kv3s" : "kv3",
-    fields: [
-      ["mode","select","Mode",{opts:["pro","standard"],def:"pro",hint:"pro is Kling 3.0 Pro"}],
-      ["multi_shots","bool","Multi-shot",{def:false,rerender:true,
-        hint:"swaps prompt + duration for a shot list of up to 5 scenes"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4, when: s => !s.multi_shots,
-        hint:"max 2500 chars - @element_name references a Kling element defined below"}],
-      ["multi_prompt","json","Shot list",{when: s => !!s.multi_shots, rows:6,
-        def:'[\n  {"prompt": "A woman walks into a misty forest at dawn", "duration": 5},\n  {"prompt": "Golden light breaks through the canopy", "duration": 4}\n]',
-        hint:"2500 chars total, each duration 1-12s, summing to 3-15s"}],
-      ["image_input","files","Frame images",{
-        hint:"single shot: start then end frame. multi-shot: start frame only. png/jpg"}],
-      ["duration","number","Duration (s)",{def:8,min:3,max:15, when: s => !s.multi_shots}],
-      ["sound","bool","Sound",{def:true,hint:"generates audio alongside the video"}],
-      ["aspect_ratio","select","Aspect ratio",{opts:["16:9","9:16","1:1"],def:"9:16",
-        hint:"ignored when a first-frame image is supplied - the image wins"}],
-      ["kling_elements","json","Kling elements",{def:"",rows:6,
-        hint:'optional [{"name":"element_dog","description":"...","element_input_urls":[...]}] - name must start with element_, 2-50 images each'}],
-    ]
-  },
-  kora: {
-    title: "Kora Pro Generation", base: `${API}/kora/v1`,
-    abbr: s => s.model==="kora_pro_cinema" ? "kpc" : "kp",
-    fields: [
-      ["model","select","Model",{opts:["kora_pro","kora_pro_cinema"],def:"kora_pro"}],
-      ["prompt","textarea","Prompt",{def:"",rows:4}],
-      ["img_url","file","Reference image",{hint:"optional, image-to-image"}],
-      ["generation_mode","select","Generation mode",{opts:["normal","2k_pro","4k_ultra"],def:"normal"}],
-      // Free text - their validator accepts anything here, so this is a default, not a guarantee.
-      ["image_size","text","Image size",{def:"portrait_9:16",hint:"or custom_W_H - not validated"}],
-    ]
-  },
 
   // --- BytePlus ModelArk (ap-southeast-1) ----------------------------------
-  // `ark`/`arkImage` instead of `base` or `fal` switches the transport again:
-  // ark.ap-southeast.bytepluses.com, Bearer auth, and the model id in the body
-  // rather than in the path - one endpoint serves every model on the platform.
+  // `ark`/`arkImage` switch the transport again: ark.ap-southeast.bytepluses.com, Bearer
+  // auth, and the model id in the body - one endpoint serves every model on the platform.
   //   video: POST /contents/generations/tasks -> {id}, then GET .../tasks/{id}
   //   image: POST /images/generations         -> {data:[{url}]}, synchronous
-  // Model ids carry their release date and are what the API actually keys on; the
-  // titles below show them so a rejected id is visible without opening the console.
-  // Seedream 5.5 - same ModelArk shape as 5.0, only the id and title differ. The id
-  // carries no "pro" tag, unlike 5.0's. The title shows the id so a bad one is visible.
+  // response_format stays at its "url" default: b64_json breaks the save-to-disk flow. The
+  // watermark has no control - the platform default is on, so it is pinned off.
   sd55pro: {
     title: "Dola-Seedream-5.5 - dola-seedream-5-5-261028",
     arkImage: `${ARK}/images/generations`, model: "dola-seedream-5-5-261028",
@@ -2505,7 +2006,6 @@ const SERVICES = {
     // Outlier guard (see the submit handler): ~8% of this model's generations re-render
     // instead of editing. The toggle stays client-side - shape() strips it before send.
     guard: true,
-    // No watermark control on the form: the platform default is on, so it is pinned off here.
     shape: b => { applyPromptVars(b); b.watermark = false; delete b.outlier_guard; },
     promptText: proPromptText,
     results: j => (j.data || []).map(d => d.url).filter(Boolean),
@@ -2517,7 +2017,7 @@ const SERVICES = {
       ["size","sizepick","Aspect ratio / resolution",{def:"1152x2048", opts:SD5_SIZES,
         hint:"pick the shape, then the pixels - the ratio is carried by the value itself"}],
       ["output_format","select","Output format",{opts:["png","jpeg"],def:"jpeg"}],
-      ["seed","number","Seed",{def:"",min:-1,max:2147483647,hint:"optional - blank is random, -1 also means random"}],
+      SEED_FIELD(),
       ["outlier_guard","bool","Outlier guard",{def:true,
         hint:"compares the result to the first reference image; a re-rolled generation "
            + "(RMSE > 30, SSIM < 0.75) is not displayed or saved and the request is retried "
@@ -2529,7 +2029,6 @@ const SERVICES = {
     title: "Dola-Seedream-5.0-pro - dola-seedream-5-0-pro-260628",
     arkImage: `${ARK}/images/generations`, model: "dola-seedream-5-0-pro-260628",
     abbr: "sd5p",
-    // No watermark control on the form: the platform default is on, so it is pinned off here.
     shape: b => { applyPromptVars(b); b.watermark = false; },
     promptText: proPromptText,
     results: j => (j.data || []).map(d => d.url).filter(Boolean),
@@ -2538,14 +2037,11 @@ const SERVICES = {
       ...PRO_PROMPT_VARIABLES,
       ["image","files","Reference images",{
         hint:"optional - up to 10. Any image here switches the model from text-to-image into edit / compose"}],
-      // response_format is left at its "url" default on purpose: b64_json returns the
-      // bytes inline, which breaks the save-to-disk flow the same way fal's sync_mode does.
-      // The pixel ceiling is the validator's own number, read off its rejection of an
-      // oversized request on 20/08/2026: "image area must be at most 4624220 pixels".
+      // The pixel ceiling is the validator's own number: "image area must be at most 4624220 pixels".
       ["size","sizepick","Aspect ratio / resolution",{def:"1152x2048", opts:SD5_SIZES,
         hint:"pick the shape, then the pixels - the ratio is carried by the value itself"}],
       ["output_format","select","Output format",{opts:["png","jpeg"],def:"jpeg"}],
-      ["seed","number","Seed",{def:"",min:-1,max:2147483647,hint:"optional - blank is random, -1 also means random"}],
+      SEED_FIELD(),
     ]
   },
   ...arkVideos,
@@ -2577,8 +2073,7 @@ const PUBLISHERS = {
     brand:"byteplus", name:"BYTEPLUS", tail:"SEEDANCE",
     sub:"ModelArk &middot; ap-southeast-1",
     models:[["bpsd25","Dreamina-Seedance-2.5"], ["bpsd20","Dreamina-Seedance-2.0"],
-            ["bpsd20fast","Dreamina-Seedance-2.0-fast"], ["bpsd20mini","Dreamina-Seedance-2.0-mini"],
-            ["bpsd15pro","ByteDance-Seedance-1.5-pro"]] },
+            ["bpsd20fast","Dreamina-Seedance-2.0-fast"], ["bpsd20mini","Dreamina-Seedance-2.0-mini"]] },
   pubFal: {
     brand:"fal", name:"fal", tail:".ai",
     sub:"queue.fal.run",
@@ -2626,40 +2121,21 @@ const PUBLISHERS = {
 };
 
 /* ---------- guarded-switch nav ---------- */
-const ALL_GROUPS = [
+const GROUPS = [
   { label:"IMAGE EDITORS", code:"CH-01", tag:"INDEX / 01", items:[
       ["pubGoogleImage","Google Gemini Images"],
       ["pubQwenImage","QwenCloud Qwen-Image"],
       ["pubBytedance","Bytedance"],
       ["pubFalImage","fal.ai"],
       ["pubBriaImage","bria.ai"],
-      ["pubBflImage","bfl.ai"],
-      ["imgeditor","Image Editor F/A"], ["kora","Kora"], ["general","Upscale"], ["detailed","Detailed"] ] },
-  { label:"PORTRAIT ENHANCORS", code:"CH-02", tag:"INDEX / 02", items:[
-      ["skin","Skin"], ["portrait","Portrait"] ] },
-  // One entry per provider, not per model: the models live behind the drop-down on the
-  // provider's own page. Only the Enhancor tabs (hidden while ENHANCOR_ON is off) are
-  // still listed model by model, because they are not one publisher's line-up.
-  { label:"VIDEO GENERATORS", code:"CH-03", tag:"INDEX / 03", items:[
+      ["pubBflImage","bfl.ai"] ] },
+  { label:"VIDEO GENERATORS", code:"CH-02", tag:"INDEX / 02", items:[
       ["pubQwenVideo","QwenCloud Wan-Video"], ["pubGoogle","Google (Omni)"],
-      ["pubKling","Kling AI"], ["pubSeedance","BytePlus Seedance"], ["pubFal","fal.ai"],
-      ["seedance","Seedance 2"], ["seedance25","Seedance 2.5"], ["minimax","MiniMax H3"],
-      ["seedmini","Seed Mini"], ["klingv3","Kling 3 (Enhancor)"] ] },
+      ["pubKling","Kling AI"], ["pubSeedance","BytePlus Seedance"], ["pubFal","fal.ai"] ] },
   // no items = no panel, the switch just latches and renders
-  { label:"GALLERY", code:"CH-04", tag:"", items:[], page:"gallery" },
-  { label:"CONFIGURATION", code:"CH-05", tag:"", items:[], page:"config" }
+  { label:"GALLERY", code:"CH-03", tag:"", items:[], page:"gallery" },
+  { label:"CONFIGURATION", code:"CH-04", tag:"", items:[], page:"config" }
 ];
-
-// One test, one place: a service that still carries `base` posts to Enhancor. While
-// ENHANCOR_ON is off those entries never reach the nav, so PORTRAIT ENHANCORS - which is
-// nothing but Enhancor tabs - goes with them, while the mixed groups keep their fal.ai
-// and BytePlus tabs.
-const GROUPS = ALL_GROUPS.filter(g => {
-  const kept = g.items.filter(([id]) => ENHANCOR_ON || !(SERVICES[id] && SERVICES[id].base));
-  if (g.items.length && !kept.length) return false;   // an all-Enhancor group, e.g. CH-02
-  g.items = kept;
-  return true;
-});
 
 const SWITCH = `<span class="sw">
   <span class="sw-glow"></span>
@@ -3110,10 +2586,7 @@ function renderService(id, state){
   // is a different request than the form is showing.
   const shown = svc.fields.filter(([n,t,l,o])=> !o.when || o.when(state));
   const keep = new Set(shown.map(f=>f[0]));
-  const areasOn = typeof svc.areas === "function" ? svc.areas(state) : !!svc.areas;
-  Object.keys(state).forEach(k=>{
-    if (!keep.has(k) && !(areasOn && k in AREAS)) delete state[k];
-  });
+  Object.keys(state).forEach(k=>{ if (!keep.has(k)) delete state[k]; });
 
   const grid = document.createElement("div"); grid.className = "grid";
   shown.forEach(([name, type, label, spec])=>{
@@ -3286,20 +2759,6 @@ function renderService(id, state){
   });
   FORM_HOST.appendChild(grid);
 
-  if (areasOn){
-    const t = document.createElement("div"); t.className="category"; t.textContent="Keep unchanged";
-    FORM_HOST.appendChild(t);
-    const box = document.createElement("div"); box.className="toggles";
-    Object.entries(AREAS).forEach(([k,v])=>{
-      if (state[k] === undefined) state[k] = v;
-      const l = document.createElement("label");
-      l.innerHTML = `<input type="checkbox" ${state[k]?"checked":""}> ${k}`;
-      l.querySelector("input").onchange = e => state[k] = e.target.checked;
-      box.appendChild(l);
-    });
-    FORM_HOST.appendChild(box);
-  }
-
   const acts = document.createElement("div"); acts.className = "actions";
   const send = document.createElement("button"); send.textContent = "Queue request";
   // Puts the tab back exactly as it first opened: uploads gone, every field at its default,
@@ -3356,7 +2815,7 @@ function renderService(id, state){
       retry: () => doSubmit(run, attempt + 1),
       store: svc.geminiImage && (u => storeGeminiImage(u, abbr)),
     });
-    // fal queues at the endpoint id itself and polls; Enhancor queues at /queue and webhooks;
+    // fal queues at the endpoint id itself and polls;
     // BytePlus takes the model in the body, so one endpoint serves every model it hosts.
     const ark = svc.ark || svc.arkImage;
     // Kling puts the model in the path, and motion control is a different path on the same
@@ -3366,33 +2825,26 @@ function renderService(id, state){
     // the video route only queues when asked to by header; without it the call blocks.
     // Paths are relative like Kling's, so the page prefixes the host here.
     const qw = (svc.qwen || svc.qwenImage) && QWEN + (svc.qwen || svc.qwenImage);
-    // Gemini: Veo takes the model in the path (:predictLongRunning); Omni takes it in the body,
-    // like ModelArk. Both auth with x-goog-api-key, which the proxy sets by host.
-    const veoUrl = svc.veo && `${GEMINI}/models/${svc.veo}:predictLongRunning`;
     const omniUrl = svc.omni && GEMINI + svc.omni;
     const geminiImageUrl = svc.geminiImage && `${GEMINI}/models/${svc.geminiImage}:generateContent`;
     const r = svc.fal
-      ? await callApi(`https://queue.fal.run/${svc.fal}`, body, { autoWebhook:false })
+      ? await callApi(`https://queue.fal.run/${svc.fal}`, body)
       : svc.bria
-      ? await callApi(`${BRIA}/${svc.bria}`, body, { autoWebhook:false })
+      ? await callApi(`${BRIA}/${svc.bria}`, body)
       : svc.briav1
-      ? await callApi(`${BRIA_V1}/${svc.briav1}`, body, { autoWebhook:false })
+      ? await callApi(`${BRIA_V1}/${svc.briav1}`, body)
       : svc.bfl
-      ? await callApi(`${BFL}/${svc.bfl}`, body, { autoWebhook:false })
+      ? await callApi(`${BFL}/${svc.bfl}`, body)
       : geminiImageUrl
-      ? await callApi(geminiImageUrl, body, { autoWebhook:false })
-      : veoUrl
-      ? await callApi(veoUrl, body, { autoWebhook:false })
+      ? await callApi(geminiImageUrl, body)
       : omniUrl
-      ? await callApi(omniUrl, Object.assign({ model: svc.model }, body), { autoWebhook:false })
+      ? await callApi(omniUrl, Object.assign({ model: svc.model }, body))
       : kl
-      ? await callApi(KLING + kl, body, { autoWebhook:false })
+      ? await callApi(KLING + kl, body)
       : ark
-      ? await callApi(ark, Object.assign({ model: svc.model }, body), { autoWebhook:false })
-      : qw
-      ? await callApi(qw, Object.assign({ model: svc.model }, body),
-                      { autoWebhook:false, headers: svc.qwen ? { "X-DashScope-Async": "enable" } : undefined })
-      : await callApi(`${svc.base}/queue`, body);
+      ? await callApi(ark, Object.assign({ model: svc.model }, body))
+      : await callApi(qw, Object.assign({ model: svc.model }, body),
+                      { headers: svc.qwen ? { "X-DashScope-Async": "enable" } : undefined });
     if (!run.faceGate) send.disabled = false;
     if (!r.ok){ status.textContent = `failed (${r.status})`; status.className="note bad"; renderJobsUI(); return; }
     local("sys", "request submitted");   // the full request/response dump is gone; this is the confirmation
@@ -3406,15 +2858,6 @@ function renderService(id, state){
         local("err", `Gemini returned no image: ${JSON.stringify(j).slice(0,1000)}`); renderJobsUI(); return;
       }
       return finish(urls, svc.geminiImage, () => showGeminiImageInfo(out, j));
-    }
-    // Veo hands back a long-running operation name to poll; Omni is synchronous and the one
-    // response already carries (a pointer to) the finished clip.
-    if (svc.veo){
-      const op = j.name || "";
-      if (!op){ status.className = "note bad"; status.textContent = "no operation in response";
-                local("err", `veo: no operation name: ${(r.text||"").slice(0,300)}`); renderJobsUI(); return; }
-      status.textContent = `${op.split("/").pop()} queued`;
-      trackVeo(op, status, out, abbr, input, job); return;
     }
     if (svc.omni){ status.textContent = "generating..."; trackOmni(j, status, out, abbr, input, job); return; }
     // Synchronous image paths: ModelArk, QwenCloud, and Bria's v1 automotive routes all
@@ -3464,8 +2907,6 @@ function renderService(id, state){
     else if (svc.kling) trackKling(rid, status, out, abbr, input, job);
     else if (svc.qwen) trackQwen(rid, status, out, abbr, input, job);
     else if (svc.ark) trackArk(svc, rid, status, out, abbr, input, job);
-    else return trackRequest(svc.base, rid, r.webhookToken, status, out, abbr, input, job,
-                             run.video ? null : finish);
   };
   send.onclick = async ()=>{
     const form = structuredClone(state), video = CUR_KIND === "video";
@@ -3504,38 +2945,17 @@ function renderService(id, state){
 function outAbbr(svc, state){
   return typeof svc.abbr === "function" ? svc.abbr(state) : (svc.abbr || "out");
 }
-// The first-frame input's original filename, recovered from its uploaded URL
-// (uploads are stored as <8hex>_<name>), used to name the output after its input.
-// First singular file field that isn't a trailing-frame/mask input wins; "" when
-// there's no image input (text-to-video), so naming falls back to <abbr>_<folder>.
+// The first image input's original filename, recovered from its uploaded URL (uploads are
+// stored as <8hex>_<name>), used to name the output after its input. Same pick as the face
+// gate's source image, so single and multi-image fields both count; "" when there is no
+// image input (text-to-video), so naming falls back to <abbr>_<folder>.
 function inputName(svc, state){
-  const f = (svc.fields || []).find(([n, t]) =>
-    t === "file" && !/last|end|tail|mask/i.test(n) && state[n]);
-  if (!f) return "";
-  const base = decodeURIComponent((state[f[0]].split("?")[0].split("/").pop()) || "");
+  const url = firstImageInput(svc, state);
+  if (!url) return "";
+  const raw = url.split("?")[0].split("/").pop() || "";
+  let base = raw;   // a malformed %-escape must not block the generation over a filename
+  try { base = decodeURIComponent(raw); } catch(e) {}
   return base.replace(/\.[^.]+$/, "").replace(/^[0-9a-f]{8}_/i, "");
-}
-
-/* ---------- polling ---------- */
-async function trackRequest(base, requestId, token, statusEl, outEl, abbr, input, job, finish){
-  for (let i=0; i<150; i++){
-    await new Promise(r=> setTimeout(r, 4000));
-    const r = await callApi(`${base}/status`, { request_id: requestId }, { autoWebhook:false });
-    const j = r.json || {};
-    statusEl.textContent = `${requestId} :: ${j.status || r.status} ${j.cost!==undefined?`(cost ${j.cost})`:""}`;
-    const hook = token ? (await (await fetch("/api/results")).json()).results[token] : null;
-    const url = hook?.result || j.result || j.output || j.url;
-    if (url){
-      reportFal({ text: JSON.stringify(hook||j) + " " + url, headers: r.headers }, requestId);
-      if (finish) return finish([url], requestId);
-      statusEl.textContent = `${requestId} :: DONE`; showResult(outEl, url, requestId, abbr, input, { job }); return;
-    }
-    if (["FAILED","ERROR"].includes(j.status)){ statusEl.className="note bad"; return; }
-    if (j.status === "COMPLETED" && !url && i>2){
-      local("warn", `${requestId} COMPLETED but no result URL in /status - waiting on webhook`);
-    }
-  }
-  statusEl.textContent = `${requestId} :: timed out polling`;
 }
 
 /* ---------- fal polling ---------- */
@@ -3543,7 +2963,7 @@ async function trackRequest(base, requestId, token, statusEl, outEl, abbr, input
 // Using the URLs fal returns rather than building them - for a nested endpoint id
 // (bytedance/seedream/v5/pro/edit) the request path is not the endpoint id.
 async function trackFal(svc, sub, statusEl, outEl, abbr, input, job, finish){
-  const get = url => callApi(url, null, { method:"GET", autoWebhook:false });
+  const get = url => callApi(url, null, { method:"GET" });
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const s = await get(sub.status_url);
@@ -3593,7 +3013,7 @@ async function trackBria(svc, sub, statusEl, finish){
   const id = sub.request_id || "?";
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 4000));
-    const s = await callApi(sub.status_url, null, { method:"GET", autoWebhook:false });
+    const s = await callApi(sub.status_url, null, { method:"GET" });
     if (s.status >= 400 || s.status === 0){
       statusEl.className = "note bad"; statusEl.textContent = `${id} :: polling failed (${s.status})`; return;
     }
@@ -3623,7 +3043,7 @@ async function trackBfl(svc, sub, statusEl, finish){
   if (!url){ statusEl.className = "note bad"; statusEl.textContent = `${id} :: no polling_url in response`; return; }
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 2000));
-    const s = await callApi(url, null, { method:"GET", autoWebhook:false });
+    const s = await callApi(url, null, { method:"GET" });
     if (s.status >= 400 || s.status === 0){
       statusEl.className = "note bad"; statusEl.textContent = `${id} :: polling failed (${s.status})`; return;
     }
@@ -3651,7 +3071,7 @@ async function trackArk(svc, id, statusEl, outEl, abbr, input, job){
   for (let i=0; i<300; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${ARK}/contents/generations/tasks/${id}`, null,
-                            { method:"GET", autoWebhook:false });
+                            { method:"GET" });
     if (r.status >= 400 || r.status === 0){
       statusEl.className = "note bad";
       statusEl.textContent = `${id} :: polling failed (${r.status})`;
@@ -3690,7 +3110,7 @@ async function trackKling(id, statusEl, outEl, abbr, input, job){
   for (let i=0; i<450; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${KLING}/tasks?task_ids=${encodeURIComponent(id)}`, null,
-                            { method:"GET", autoWebhook:false });
+                            { method:"GET" });
     if (r.status >= 400 || r.status === 0){
       statusEl.className = "note bad";
       statusEl.textContent = `${id} :: polling failed (${r.status})`;
@@ -3726,7 +3146,7 @@ async function trackQwen(id, statusEl, outEl, abbr, input, job){
   for (let i=0; i<450; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${QWEN}/tasks/${encodeURIComponent(id)}`, null,
-                            { method:"GET", autoWebhook:false });
+                            { method:"GET" });
     if (r.status >= 400 || r.status === 0){
       statusEl.className = "note bad";
       statusEl.textContent = `${id} :: polling failed (${r.status})`;
@@ -3751,39 +3171,6 @@ async function trackQwen(id, statusEl, outEl, abbr, input, job){
     return;
   }
   statusEl.textContent = `${id} :: timed out polling`;
-}
-
-/* ---------- Veo polling ---------- */
-// GET the operation until done. Generation runs 11s to ~6 min, so the ceiling is generous.
-// The result uri is key-gated: preview through /api/blob, which the proxy auths by host.
-async function trackVeo(opName, statusEl, outEl, abbr, input, job){
-  const short = opName.split("/").pop();
-  for (let i=0; i<300; i++){
-    await new Promise(r=> setTimeout(r, 8000));
-    const r = await callApi(`${GEMINI}/${opName}`, null, { method:"GET", autoWebhook:false });
-    if (r.status >= 400 || r.status === 0){
-      statusEl.className = "note bad";
-      statusEl.textContent = `${short} :: polling failed (${r.status})`; return;
-    }
-    const j = r.json || {};
-    statusEl.textContent = `${short} :: ${j.done ? "done" : "running"}`;
-    if (!j.done) continue;
-    if (j.error){
-      statusEl.className = "note bad"; statusEl.textContent = `${short} :: FAILED`;
-      local("err", `${short} failed: ${JSON.stringify(j.error).slice(0,400)}`); return;
-    }
-    const samples = (((j.response || {}).generateVideoResponse || {}).generatedSamples) || [];
-    const uris = (Array.isArray(samples) ? samples : []).map(s => (s && s.video || {}).uri).filter(Boolean);
-    if (!uris.length){
-      statusEl.className = "note bad"; statusEl.textContent = `${short} :: done, no video uri`;
-      local("err", `${short} done but no uri: ${(r.text||"").slice(0,400)}`); return;
-    }
-    statusEl.textContent = `${short} :: DONE (${uris.length})`;
-    uris.forEach(u => showResult(outEl, u, short, abbr, input,
-      { video:true, previewUrl: blobUrl(u), job }));
-    return;
-  }
-  statusEl.textContent = `${short} :: timed out polling`;
 }
 
 /* ---------- Omni polling ---------- */
@@ -3820,7 +3207,7 @@ async function trackOmni(interaction, statusEl, outEl, abbr, input, job){
   const short = fileId.split("/").pop();
   const label = iid ? `${short} · ${iid}` : short;
   for (let i=0; i<150; i++){
-    const r = await callApi(`${GEMINI}/${fileId}`, null, { method:"GET", autoWebhook:false });
+    const r = await callApi(`${GEMINI}/${fileId}`, null, { method:"GET" });
     if (r.status >= 400 || r.status === 0){
       statusEl.className = "note bad"; statusEl.textContent = `${short} :: poll failed (${r.status})`; return;
     }
@@ -3974,25 +3361,6 @@ function showResult(el, url, id, abbr, input, opts={}){
   // Results are on their CDN, not ours - grab it the moment it lands rather than
   // waiting for a click that might come after the URL has expired.
   save();
-}
-
-/* Enhancor is understood to resell fal.ai. A passthrough leaks provenance in result URLs,
-   response headers and error shapes - that is stronger evidence than any model label. */
-const FAL_MARKERS = [
-  [/\bv?\d*\.?fal\.media\b/i, "result hosted on fal.media CDN"],
-  [/\bfal\.run\b|\bqueue\.fal\.run\b/i, "fal.run endpoint referenced"],
-  [/\bfal[-_]ai\b|\bfal\.ai\b/i, "fal.ai named in payload"],
-  [/"detail"\s*:\s*\[\s*{[^}]*"loc"/i, "FastAPI/pydantic error shape - fal's validation format"],
-  [/\bx-fal-[a-z-]+/i, "x-fal-* response header"],
-];
-function falFingerprint(res){
-  const hay = (res.text || "") + " " + JSON.stringify(res.headers || {});
-  return FAL_MARKERS.filter(([re])=> re.test(hay)).map(([,label])=> label);
-}
-function reportFal(res, context){
-  const hits = falFingerprint(res);
-  if (hits.length) local("hook", `FAL.AI PROVENANCE (${context}): ${hits.join("; ")}`);
-  return hits;
 }
 
 /* ---------- gallery ---------- */

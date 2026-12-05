@@ -1,13 +1,14 @@
 // node test_gemini_video.js [index.html] - Google video picker and retired-model fallback.
 const fs = require("fs"), assert = require("assert");
 const html = fs.readFileSync(process.argv[2] || __dirname + "/index.html", "utf8").replace(/\r\n/g,"\n");
-const API = "https://apireq.enhancor.ai/api", ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const {SERVICES,PUBLISHERS,ALL_GROUPS} = eval(
-  html.slice(html.indexOf("const AREAS"),html.indexOf("const GROUPS")) + "\n({SERVICES,PUBLISHERS,ALL_GROUPS})");
+const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
+const {SERVICES,PUBLISHERS,GROUPS} = eval(
+  html.slice(html.indexOf("/* ---------- field spec"),html.indexOf("const SWITCH")) + "\n({SERVICES,PUBLISHERS,GROUPS})");
 assert.deepStrictEqual(PUBLISHERS.pubGoogle.models, [["omni12","Gemini Omni Flash 1.2"],["omni11","Gemini Omni Flash 1.1"]]);
 assert(!/veo/i.test(PUBLISHERS.pubGoogle.sub));
-const label = ALL_GROUPS.flatMap(g=>g.items).find(([id])=>id==="pubGoogle")[1];
+const label = GROUPS.flatMap(g=>g.items).find(([id])=>id==="pubGoogle")[1];
 assert(!/veo/i.test(label));
+assert(!Object.values(SERVICES).some(s => s.veo), "Veo is removed");
 assert.strictEqual(SERVICES.omni11.model,"gemini-omni-1.1-flash");
 assert.strictEqual(SERVICES.omni12.model,"gemini-omni-1.2-flash");
 assert.deepStrictEqual(SERVICES.omni12.fields.find(f=>f[0]==="duration")[3].opts.slice(-1),["15"]);
@@ -27,7 +28,7 @@ for (const saved of [null,"veo31","veo31fast","veo31lite","omni12"]){
   assert.strictEqual(store["prompts:veo31"],"saved Veo prompt","saved prompts must be preserved");
 }
 new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
-console.log("ok - Veo hidden, Omni retained, stale Veo selections fall back, Kling and saved prompts unchanged");
+console.log("ok - Veo removed, Omni retained, stale Veo selections fall back, Kling and saved prompts unchanged");
 
 const omni = SERVICES.omni11;
 const fields = task => omni.fields.filter(([n,t,l,o]) => !o.when || o.when({task}));

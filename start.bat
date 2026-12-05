@@ -1,10 +1,6 @@
 @echo off
 cd /d "%~dp0"
 
-rem Enhancor.ai is built and working but switched off. Set this to 1 to put its tabs back
-rem in the nav - nothing else needs changing, and there is no switch for it in the page.
-set ENHANCOR=0
-
 rem setup.bat drops cloudflared.exe next to this file rather than installing it, so look
 rem here first; an installed copy on PATH still wins if there is no local one.
 set "PATH=%~dp0;%PATH%"

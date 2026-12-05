@@ -60,7 +60,7 @@ is fine. _(ponytail: O(n) re-render, swap for row patching only if it ever lags.
 Derivations from a service definition:
 - `svcProvider(svc)`: fal->fal/b-fal; bria|briav1->bria/b-bria; bfl->bfl/b-bfl;
   kling->kling/b-kling; qwen|qwenImage->qwen/b-qwen; ark|arkImage->ark/b-ark;
-  veo|omni|geminiImage->gemini/b-gemini. (`base`/Enhancor -> null; it is off.)
+  omni|geminiImage->gemini/b-gemini; anything else -> null.
 - `svcModel(svc)`: `svc.title` with any trailing " - <endpoint>" trimmed, else
   `svc.model`, else endpoint id.
 - `svcKind(svc, group)`: video if the owning group label matches /VIDEO/ (the same test
@@ -103,7 +103,7 @@ Post-gen console          (category)
 Request history           (category)
   table: Time (AEST) | Model | Status | Output
 ```
-- Remove the old "Results" (webhook cards) frame entirely - it is dead with Enhancor off.
+- Remove the old "Results" (webhook cards) frame entirely.
 - Rows come from JOBS, newest first.
   - Time: job.t as HH:MM:SS.
   - Model: job.model.

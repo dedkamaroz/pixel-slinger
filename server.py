@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Pixel Slinger - local console + proxy for the Enhancor, fal.ai, BytePlus, Kling and
-QwenCloud APIs.
+"""Pixel Slinger - local console + proxy for the fal.ai, BytePlus, Kling, QwenCloud,
+Google Gemini, Bria and bfl.ai APIs.
 
 Stdlib only. Serves the UI, hosts drag-dropped files so the providers' servers
 can fetch them (via a cloudflared quick tunnel), proxies every API call so the
 keys never reach the browser, and streams a full request/response log to the page.
 
-Five providers, five auth schemes, picked per request by hostname:
-  Enhancor  apireq.enhancor.ai                x-api-key:     ENHANCOR_API_KEY
+Each provider has its own auth scheme, picked per request by hostname:
   fal.ai    queue.fal.run                     Authorization: Key FAL_KEY
   BytePlus  ark.ap-southeast.bytepluses.com   Authorization: Bearer BYTEPLUS_API_KEY
             (ModelArk is regional - ap-southeast-1 answers on this host alone)
@@ -54,13 +53,7 @@ AEST = timezone(timedelta(hours=10), "AEST")
 # from another origin cannot read our served HTML, so it never learns this token.
 LOCAL_TOKEN = secrets.token_urlsafe(24)
 MAX_UPLOAD = 200 * 1024 * 1024   # feature videos go to 200 MB on the Kling tabs
-# The Enhancor tabs are built and working but switched off - set ENHANCOR=1 in start.bat to
-# bring them back. The page carries the same flag as a literal so it can be read without a
-# server (test_kling.js does exactly that); this rewrites it on the way out rather than
-# making the nav wait on /api/config, which is built before the first fetch resolves.
-ENHANCOR_ON = os.environ.get("ENHANCOR", "0").strip().lower() in ("1", "true", "yes", "on")
-
-STATE = {"public_base": "", "tunnel": "off", "results": {}, "history": []}
+STATE = {"public_base": "", "tunnel": "off", "history": []}
 PIDFILE = ROOT / ".server.pid"
 _clients = []
 _clients_lock = threading.Lock()
@@ -112,10 +105,6 @@ TUNNEL_SSH_KEY = _tunnel_cfg("TUNNEL_SSH_KEY", str(Path.home() / ".ssh" / "vg_tu
 TUNNEL_REMOTE_PORT = int(_tunnel_cfg("TUNNEL_REMOTE_PORT", "8080"))
 
 
-def api_key():
-    return load_env().get("ENHANCOR_API_KEY", "").strip()
-
-
 def fal_key():
     return load_env().get("FAL_KEY", "").strip()
 
@@ -149,7 +138,6 @@ FAL_HOSTS = ("queue.fal.run", "fal.run")
 
 
 ARK_HOST = "ark.ap-southeast.bytepluses.com"
-ENHANCOR_HOST = "apireq.enhancor.ai"
 # api.klingai.com answers too, but this account was issued in Singapore and task ids are
 # regional - a task created on one host is not visible from the other.
 KLING_HOST = "api-singapore.klingai.com"
@@ -157,7 +145,7 @@ KLING_HOST = "api-singapore.klingai.com"
 # {id}.ap-southeast-1.maas.aliyuncs.com hosts in Alibaba's docs are the Model Studio
 # console's keys, not the sk-ws- ones qwencloud.com issues.
 QWEN_HOST = "dashscope-intl.aliyuncs.com"
-# Veo (predictLongRunning), Omni (Interactions API), the operation/files polls and the
+# Nano Banana (generateContent), Omni (Interactions API), the files polls and the
 # auth-gated result downloads all live on this one host.
 GEMINI_HOST = "generativelanguage.googleapis.com"
 # Bria's v2 image-edit routes and the /v2/status poll, both api_token-authed on this host.
@@ -177,10 +165,6 @@ def is_fal(url):
 
 def is_ark(url):
     return _host(url) == ARK_HOST
-
-
-def is_enhancor(url):
-    return _host(url) == ENHANCOR_HOST
 
 
 def is_kling(url):
@@ -216,8 +200,7 @@ def key_var(url):
     return ("FAL_KEY" if is_fal(url) else "BYTEPLUS_API_KEY" if is_ark(url)
             else "KLINGAI_API_KEY" if is_kling(url) else "QWENCLOUD_API_KEY" if is_qwen(url)
             else "GEMINI_API_KEY" if is_gemini(url) else "BRIA_API_KEY" if is_bria(url)
-            else "BFL_API_KEY" if is_bfl(url)
-            else "ENHANCOR_API_KEY")
+            else "BFL_API_KEY" if is_bfl(url) else None)
 
 
 def auth_for(url):
@@ -243,8 +226,8 @@ def auth_for(url):
     if is_bfl(url):
         key = bfl_key()
         return {"Content-Type": "application/json", "x-key": key}, key, "x-key"
-    key = api_key()
-    return {"Content-Type": "application/json", "x-api-key": key}, key, "x-api-key"
+    # Not a provider host: nothing is sent, so no key can leak to an arbitrary URL.
+    return {}, "", None
 
 
 def redact(s, key):
@@ -451,8 +434,9 @@ def call_api(method, url, body, extra_headers=None):
     headers, key, secret_hdr = auth_for(url)
     if not key:
         var = key_var(url)
-        log("err", f"{method} {url} aborted - {var} missing from .env")
-        return {"ok": False, "status": 0, "error": f"{var} missing from .env"}
+        why = f"{var} missing from .env" if var else f"{_host(url)} is not a known provider"
+        log("err", f"{method} {url} aborted - {why}")
+        return {"ok": False, "status": 0, "error": why}
     headers.update(extra_headers or {})
     payload = json.dumps(body).encode() if body is not None else None
 
@@ -692,9 +676,6 @@ def postprocess(path, keys, chain=False):
 
 
 # --- the page -----------------------------------------------------------------
-
-ENHANCOR_FLAG = "const ENHANCOR_ON = "
-
 
 # --- user config: saved prompts, default prompts, post-gen profiles ---------------
 # One JSON file next to server.py, gitignored and created on the first save. Every write
@@ -985,15 +966,8 @@ def ensure_config(path=None, env=None, backups=None):
 
 
 def page_html():
-    """index.html as served. The single substitution is the Enhancor switch: the file on
-    disk always reads false, so it stays readable without a server (test_kling.js evals it
-    straight off the filesystem), and ENHANCOR=1 flips it here on the way out."""
+    """index.html as served, with this process's session token swapped in."""
     html = (ROOT / "index.html").read_text(encoding="utf-8")
-    if ENHANCOR_ON:
-        html, n = re.subn(re.escape(ENHANCOR_FLAG) + "false;",
-                          ENHANCOR_FLAG + "true;", html, count=1)
-        if not n:
-            log("warn", "ENHANCOR=1 but the page has no ENHANCOR_ON switch to flip")
     # Hand the page this process's token. On disk the placeholder stays literal, so the file
     # still evals without a server (test_kling.js reads it straight off the filesystem).
     html = html.replace("__LOCAL_TOKEN__", LOCAL_TOKEN)
@@ -1040,7 +1014,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, page_html(), "text/html; charset=utf-8")
 
         if path == "/api/config":
-            key, fkey, akey, kkey, qkey = api_key(), fal_key(), ark_key(), kling_key(), qwen_key()
+            fkey, akey, kkey, qkey = fal_key(), ark_key(), kling_key(), qwen_key()
             gkey, bkey, flkey = gemini_key(), bria_key(), bfl_key()
             hint = lambda k: (k[:4] + "..." + k[-4:]) if len(k) > 8 else ""
             try:
@@ -1048,8 +1022,6 @@ class Handler(BaseHTTPRequestHandler):
             except (OSError, ValueError) as e:
                 variables, cfg_error = {}, f"{CONFIG.name} unreadable: {e}"
             return self._json(200, {
-                "hasKey": bool(key),
-                "keyHint": hint(key),
                 "hasGeminiKey": bool(gkey),
                 "geminiKeyHint": hint(gkey),
                 "hasFalKey": bool(fkey),
@@ -1079,7 +1051,7 @@ class Handler(BaseHTTPRequestHandler):
             })
 
         if path == "/api/results":
-            return self._json(200, {"results": STATE["results"], "history": STATE["history"][-200:]})
+            return self._json(200, {"history": STATE["history"][-200:]})
 
         if path == "/api/blob":
             return self._blob()
@@ -1175,16 +1147,6 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = self.path.split("?", 1)[0]
 
-        if path.startswith("/webhook/"):
-            token = os.path.basename(path)
-            try:
-                body = self._read_json()
-            except Exception as e:
-                body = {"parse_error": str(e)}
-            STATE["results"][token] = body
-            log("hook", f"webhook {token} <- {json.dumps(body)[:300]}", {"body": body})
-            return self._json(200, {"received": True})
-
         # The page posts files as raw bytes with the name in the query string - a 200 MB
         # video must never become a base64 JSON document. Anything else here is JSON.
         if path == "/api/upload" and "?" in self.path:
@@ -1277,21 +1239,9 @@ class Handler(BaseHTTPRequestHandler):
         if not url.startswith("http"):
             return self._json(400, {"error": "url must be absolute"})
         body = retarget_files(data.get("body"))
-        token = None
-        # fal takes its callback as a ?fal_webhook= query param and BytePlus takes a
-        # callback_url only when asked; the console polls both - so only Enhancor bodies
-        # get the webhook keys injected.
-        if isinstance(body, dict) and data.get("autoWebhook", True) and is_enhancor(url):
-            token = uuid.uuid4().hex[:12]
-            hook = f"{public_base()}/webhook/{token}"
-            # Their services disagree on the field name: the image APIs use webhookUrl, the
-            # video queue (enhancor-video-pro) requires webhook_url and 400s without it. Send both.
-            body.setdefault("webhookUrl", hook)
-            body.setdefault("webhook_url", hook)
         res = call_api(data.get("method", "POST"), url, body, data.get("headers"))
-        res["webhookToken"] = token
         j = res.get("json")
-        # Enhancor returns requestId, fal returns request_id, BytePlus returns id. Kling
+        # fal returns request_id, BytePlus returns id. Kling
         # wraps the task in data{} and QwenCloud in output{} - and both top-level
         # request_ids name the HTTP call, not the job, so the nested id has to win or
         # history records the wrong thing.
@@ -1301,7 +1251,7 @@ class Handler(BaseHTTPRequestHandler):
                       if isinstance(j, dict) else None)
         STATE["history"].append({
             "ts": datetime.now(AEST).isoformat(timespec="seconds"),
-            "url": url, "status": res["status"], "requestId": rid, "token": token,
+            "url": url, "status": res["status"], "requestId": rid,
         })
         return self._json(200, res)
 
@@ -1498,8 +1448,8 @@ def main():
     UPLOADS.mkdir(exist_ok=True)
     OUTPUTS.mkdir(exist_ok=True)
     if not (ROOT / ".env").exists():
-        (ROOT / ".env").write_text("ENHANCOR_API_KEY=\nFAL_KEY=\nBYTEPLUS_API_KEY=\n"
-            "KLINGAI_API_KEY=\nQWENCLOUD_API_KEY=\n", encoding="utf-8")
+        (ROOT / ".env").write_text("FAL_KEY=\nBYTEPLUS_API_KEY=\nKLINGAI_API_KEY=\n"
+            "QWENCLOUD_API_KEY=\nGEMINI_API_KEY=\nBRIA_API_KEY=\nBFL_API_KEY=\n", encoding="utf-8")
     try:
         srv = Server(("127.0.0.1", PORT), Handler)
     except OSError as e:
@@ -1511,11 +1461,11 @@ def main():
         log("err", f"{CONFIG.name} was not created, .env is unchanged: {e}")
     threading.Thread(target=start_tunnel, daemon=True).start()
     print(f"\n  PIXEL SLINGER  ->  http://127.0.0.1:{PORT}\n")
-    print(f"  enhancor key: {'set' if api_key() else 'MISSING - add ENHANCOR_API_KEY to .env'}")
     print(f"  fal key:      {'set' if fal_key() else 'MISSING - add FAL_KEY to .env'}")
     print(f"  byteplus key: {'set' if ark_key() else 'MISSING - add BYTEPLUS_API_KEY to .env'}")
     print(f"  kling key:    {'set' if kling_key() else 'MISSING - add KLINGAI_API_KEY to .env'}")
     print(f"  qwen key:     {'set' if qwen_key() else 'MISSING - add QWENCLOUD_API_KEY to .env'}")
+    print(f"  gemini key:   {'set' if gemini_key() else 'MISSING - add GEMINI_API_KEY to .env'}")
     print(f"  bria key:     {'set' if bria_key() else 'MISSING - add BRIA_API_KEY to .env'}")
     print(f"  bfl key:      {'set' if bfl_key() else 'MISSING - add BFL_API_KEY to .env'}\n")
     try:

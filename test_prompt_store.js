@@ -72,14 +72,12 @@ pDefault("def", d2); pDefault("def", null);
 assert(/if \(name === "prompt"\)\{/.test(html),
   "the prompt library must stay hooked on the field name, or new models miss out");
 
-const API = "https://apireq.enhancor.ai/api";
 const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const SERVICES = eval(html.slice(html.indexOf("const AREAS"), html.indexOf("const GROUPS")) + "\nSERVICES");
+const SERVICES = eval(html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const GROUPS")) + "\nSERVICES");
 const withPrompt = Object.entries(SERVICES)
   .filter(([, s]) => s.fields.some(([n, t]) => n === "prompt" && t === "textarea"))
   .map(([id]) => id);
-["seedream5edit", "flux3edit", "fiboexpand", "imgeditor", "kora", "seedance", "seedance25",
- "minimax", "seedmini", "klingv3", "seedance15fal", "kling26fal", "kling25tfal",
+["seedream5edit", "flux3edit", "fiboexpand", "seedance15fal", "kling26fal", "kling25tfal",
  "k30", "k30omni", "ko1", "k26", "k25t"]
   .forEach(id => assert(withPrompt.includes(id), `${id} should get the prompt library`));
 // A prompt field typed as anything but textarea would render without the bar.
@@ -114,7 +112,7 @@ assert.strictEqual(pVideo(SERVICES.bpsd20, {videos:["https://cdn.example/manual.
 const restored = {};
 pLoadVideo(SERVICES.bpsd20, restored, {video:pluralVideo});
 assert.deepStrictEqual(restored.videos, plural.videos);
-assert(!pVideoFields(SERVICES.imgeditor, {}).length, "image editors have no saved-video picker");
+assert(!pVideoFields(SERVICES.flux3edit, {}).length, "image editors have no saved-video picker");
 pLoadVideo(svc, loaded, {video:{name:"../secret",field:"video",mode:{mode:"motion-control"}}});
 assert(!loaded.video, "invalid filenames are ignored");
 let videoModes=0;

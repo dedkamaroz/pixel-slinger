@@ -7,11 +7,9 @@
 const fs = require("fs"), assert = require("assert");
 
 const html = fs.readFileSync(__dirname + "/index.html", "utf8");
-const API = "https://apireq.enhancor.ai/api";
 const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const ENHANCOR_ON = false;   // mirrors the page
-const src = html.slice(html.indexOf("const AREAS"), html.indexOf("const GROUPS"));
-const { SERVICES, PUBLISHERS, ALL_GROUPS } = eval(src + "\n({ SERVICES, PUBLISHERS, ALL_GROUPS })");
+const src = html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const SWITCH"));
+const { SERVICES, PUBLISHERS, GROUPS } = eval(src + "\n({ SERVICES, PUBLISHERS, GROUPS })");
 
 const shape = (svc, body) => { const b = Object.assign({}, body); svc.shape(b); return b; };
 const img = SERVICES.qwenimg30pro, vid = SERVICES.wan30, prime = SERVICES.wan30prime;
@@ -38,33 +36,32 @@ const abbrs = Object.values(SERVICES).map(s => typeof s.abbr === "function" ? s.
   assert.strictEqual(abbrs.filter(a => a === s.abbr).length, 1, `${s.model} abbr must be unique`));
 
 // --- image: flat form -> messages / parameters -----------------------------------
+// Prompt rewrite and watermark have no controls: both are pinned off, and the removed
+// rewrite-mode / thinking knobs never reach the wire even from a stale form.
 let b = shape(img, { prompt: "a menu", size: "1152x2048", n: 2, negative_prompt: "blur",
                      prompt_extend: true, prompt_extend_mode: "agent", enable_thinking: false,
-                     seed: 7, watermark: false });
+                     seed: 7, watermark: true });
 assert.deepStrictEqual(Object.keys(b).sort(), ["input", "parameters"]);
 assert.deepStrictEqual(b.input, { messages: [{ role: "user", content: [{ text: "a menu" }] }] });
 assert.deepStrictEqual(b.parameters, { size: "1152*2048", n: 2, negative_prompt: "blur",
-  prompt_extend: true, prompt_extend_mode: "agent", enable_thinking: false, seed: 7, watermark: false });
+  prompt_extend: false, seed: 7, watermark: false });
 
-// Reference images ride as {image} parts after the text, and force agent -> direct.
-b = shape(img, { prompt: "swap the hat", image: ["https://x/a.jpg", "https://x/b.jpg"],
-                 size: "1024x1024", prompt_extend_mode: "agent" });
+// Reference images ride as {image} parts after the text.
+b = shape(img, { prompt: "swap the hat", image: ["https://x/a.jpg", "https://x/b.jpg"], size: "1024x1024" });
 assert.deepStrictEqual(b.input.messages[0].content,
   [{ text: "swap the hat" }, { image: "https://x/a.jpg" }, { image: "https://x/b.jpg" }]);
-assert.strictEqual(b.parameters.prompt_extend_mode, "direct");
 assert.strictEqual(b.parameters.size, "1024*1024");
 
 // Blank and absent knobs stay off the wire - a "" seed is not seed 0.
 b = shape(img, { prompt: "x", seed: "" });
-assert.deepStrictEqual(b.parameters, {});
+assert.deepStrictEqual(b.parameters, { prompt_extend: false, watermark: false });
 
-// Thinking requires prompt_extend, and the rewrite mode is moot without it: both fold away
-// when the rewrite is off, so neither reaches the body.
-assert(shown(img, { prompt_extend: true }).includes("enable_thinking"));
-assert(shown(img, { prompt_extend: true }).includes("prompt_extend_mode"));
-assert(!shown(img, { prompt_extend: false }).includes("enable_thinking"));
-assert(!shown(img, { prompt_extend: false }).includes("prompt_extend_mode"));
-assert(img.fields.find(f => f[0] === "prompt_extend")[3].rerender, "the gate has to redraw the form");
+Object.values(SERVICES).filter(s => s.qwenImage).forEach(s => {
+  const names = s.fields.map(f => f[0]);
+  ["prompt_extend", "prompt_extend_mode", "enable_thinking", "watermark"].forEach(n =>
+    assert(!names.includes(n), `${s.model} must not offer ${n}`));
+  assert.strictEqual(names.includes("negative_prompt"), s.model === "qwen-image-3.0-pro", `${s.model} negative prompt`);
+});
 
 // Every chip is a legal size: 512x512 to 2048x2048 of area, and a multiple of 16.
 const sizes = img.fields.find(f => f[0] === "size")[3].opts;
@@ -148,7 +145,7 @@ assert.deepStrictEqual(opt(vid, "resolution"), ["480P", "720P", "1080P"]);
 assert.deepStrictEqual(PUBLISHERS.pubQwenImage.models.map(m => m[0]), ["qwenimg30pro", "qwenimg21pro", "qwenimg21turbo"]);
 assert.deepStrictEqual(PUBLISHERS.pubQwenVideo.models.map(m => m[0]), ["wan30prime", "wan30"]);
 assert.strictEqual(PUBLISHERS.pubQwenVideo.models[0][0], "wan30prime", "fast model opens by default");
-const group = id => ALL_GROUPS.find(g => g.items.some(([n]) => n === id)).label;
+const group = id => GROUPS.find(g => g.items.some(([n]) => n === id)).label;
 assert.strictEqual(group("pubQwenImage"), "IMAGE EDITORS");
 assert.strictEqual(group("pubQwenVideo"), "VIDEO GENERATORS");
 // Both pages open on the default, and both prompts get the library (a plain textarea).

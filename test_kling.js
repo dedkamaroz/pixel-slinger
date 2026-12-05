@@ -7,10 +7,8 @@
 const fs = require("fs"), assert = require("assert");
 
 const html = fs.readFileSync(__dirname + "/index.html", "utf8");
-const API = "https://apireq.enhancor.ai/api";
 const ARK = "https://ark.ap-southeast.bytepluses.com/api/v3";
-const ENHANCOR_ON = false;   // mirrors the page
-const SERVICES = eval(html.slice(html.indexOf("const AREAS"), html.indexOf("const GROUPS")) + "\nSERVICES");
+const SERVICES = eval(html.slice(html.indexOf("/* ---------- field spec"), html.indexOf("const GROUPS")) + "\nSERVICES");
 
 const KLING_MODELS = ["k30", "k30omni", "ko1", "k26", "k25t"];
 const shown = (svc, state) => svc.fields.filter(([n, t, l, o]) => !o.when || o.when(state)).map(f => f[0]);
@@ -55,15 +53,17 @@ let b = shape(SERVICES.k30, {
   multi_shot: true, resolution: "1080p", duration: 8,
   external_task_id: "job-1",
 });
+// multi_shot and external_task_id have no controls: a stale value from an old form is
+// overridden (multi-shot pinned off) or dropped (task id).
 assert.deepStrictEqual(partsOf(b), ["prompt", "first_frame", "last_frame"]);
 assert.deepStrictEqual(b.contents[0], { type: "prompt", text: "a woman turns to camera" });
 assert.deepStrictEqual(b.contents[1], { type: "first_frame", url: "https://x/a.jpg" });
 assert.deepStrictEqual(b.settings,
-  { audio: "off", multi_shot: true, resolution: "1080p", duration: 8 });
+  { audio: "off", multi_shot: false, resolution: "1080p", duration: 8 });
 // A select hands back a string; these routes document duration as an int, so the shape
 // has to normalise it rather than send "8".
 assert.strictEqual(shape(SERVICES.k30, { duration: "12" }).settings.duration, 12);
-assert.deepStrictEqual(b.options, { watermark_info: { enabled: false }, external_task_id: "job-1" });
+assert.deepStrictEqual(b.options, { watermark_info: { enabled: false } });
 // Nothing may survive at the top level: Kling ignores unknown keys rather than refusing
 // them, so a leftover `prompt` would read as set on the form while doing nothing on the wire.
 assert.deepStrictEqual(Object.keys(b).sort(), ["contents", "options", "settings"]);
@@ -112,7 +112,7 @@ KLING_MODELS.forEach(id => {
 // A hidden field is not sent, so the gates are what keep a motion-control body off the
 // image-to-video route and the other way round.
 const i2v = shown(SERVICES.k30, { mode: "image-to-video" });
-["first_frame", "last_frame", "multi_shot", "duration"].forEach(f =>
+["first_frame", "last_frame", "duration"].forEach(f =>
   assert(i2v.includes(f), `image-to-video needs ${f}`));
 ["image", "video", "character_orientation"].forEach(f =>
   assert(!i2v.includes(f), `${f} is motion control only`));
@@ -120,8 +120,17 @@ const i2v = shown(SERVICES.k30, { mode: "image-to-video" });
 const mc = shown(SERVICES.k30, { mode: "motion-control" });
 ["image", "video", "character_orientation"].forEach(f =>
   assert(mc.includes(f), `motion control needs ${f}`));
-["first_frame", "last_frame", "multi_shot", "duration"].forEach(f =>
+["first_frame", "last_frame", "duration"].forEach(f =>
   assert(!mc.includes(f), `${f} must be hidden in motion control`));
+// Multi-shot: no control anywhere, pinned off on the two models that take it, absent from
+// motion-control bodies and from the models that never had it.
+KLING_MODELS.forEach(id => {
+  ["multi_shot", "external_task_id"].forEach(f =>
+    assert(!SERVICES[id].fields.some(([n]) => n === f), `${id} must not offer ${f}`));
+  const out = shape(SERVICES[id], {});
+  assert.strictEqual(out.settings.multi_shot, ["k30", "k30omni"].includes(id) ? false : undefined, `${id} multi_shot`);
+});
+assert.strictEqual(shape(SERVICES.k30, { mode: "motion-control" }).settings.multi_shot, undefined);
 // Voices went with the audio control - they only ever spoke over a native soundtrack,
 // so the field could not do anything. Nothing may put it back on a form or on the wire.
 KLING_MODELS.forEach(id => {
@@ -154,7 +163,6 @@ KLING_MODELS.forEach(id => {
   const f = SERVICES[id].fields.find(([n]) => n === "duration");
   assert(f && f[3].def === (id === "k30" ? "12" : "10"), `${id} duration default is off`);
 });
-assert.strictEqual(SERVICES.k30.fields.find(([n]) => n === "multi_shot")[3].def, false);
 assert.strictEqual(SERVICES.k30.fields.find(([n]) => n === "resolution")[3].def, "720p");
 
 // 2.6 and 2.5 Turbo only take a last frame at 1080p: once one is set the resolution select

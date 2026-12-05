@@ -1,16 +1,15 @@
 # Pixel Slinger
 
-Local web console for image and video generation across four live providers - **Kling AI**
+Local web console for image and video generation across seven providers - **Kling AI**
 (`api-singapore.klingai.com`), **BytePlus ModelArk** (`ark.ap-southeast.bytepluses.com`),
-**fal.ai** (`queue.fal.run`) and **QwenCloud** (`dashscope-intl.aliyuncs.com`). Drag-and-drop file input, every request and response streamed to an
-on-page terminal, results saved to disk the moment they land.
-
-A fifth provider, **Enhancor** (`apireq.enhancor.ai`), is built and working but switched off.
-Its tabs, field gating and webhook plumbing are all still in the code; `set ENHANCOR=1` in
-`start.bat` puts them back in the nav. There is deliberately no control for it in the page.
+**fal.ai** (`queue.fal.run`), **QwenCloud** (`dashscope-intl.aliyuncs.com`), **Google Gemini**
+(`generativelanguage.googleapis.com`), **Bria** (`engine.prod.bria-api.com`) and **bfl.ai**
+(`api.bfl.ai`). Drag-and-drop file input, every request and response streamed to an on-page
+terminal, results saved to disk the moment they land.
 
 Each provider keeps its own key and its own transport; the proxy picks between them by hostname,
-so one provider's body can never go out signed with another's key.
+so one provider's body can never go out signed with another's key. A host that belongs to no
+provider is refused outright rather than proxied.
 
 | Provider | Host | Auth | Flow |
 |---|---|---|---|
@@ -18,27 +17,73 @@ so one provider's body can never go out signed with another's key.
 | BytePlus | `ark.ap-southeast.bytepluses.com` | `Authorization: Bearer BYTEPLUS_API_KEY` | video: POST `/contents/generations/tasks`, GET `.../{id}`; image: POST `/images/generations`, synchronous |
 | fal.ai | `queue.fal.run` | `Authorization: Key FAL_KEY` | POST endpoint id, GET `status_url` then GET `response_url` |
 | QwenCloud | `dashscope-intl.aliyuncs.com` | `Authorization: Bearer QWENCLOUD_API_KEY` | video: POST `/api/v1/services/aigc/video-generation/video-synthesis` (`X-DashScope-Async: enable`), GET `/api/v1/tasks/{id}`; image: POST `/api/v1/services/aigc/multimodal-generation/generation`, synchronous |
-| Enhancor (off) | `apireq.enhancor.ai` | `x-api-key: ENHANCOR_API_KEY` | POST `/queue`, webhook + POST `/status` polling |
+| Google Gemini | `generativelanguage.googleapis.com` | `x-goog-api-key: GEMINI_API_KEY` | images: POST `/models/{id}:generateContent`, synchronous; Omni video: POST `/interactions`, then poll the Files API |
+| Bria | `engine.prod.bria-api.com` | `api_token: BRIA_API_KEY` | v2: POST `/v2/image/edit/<route>`, GET `status_url`; v1 vehicle routes synchronous |
+| bfl.ai | `api.bfl.ai` | `x-key: BFL_API_KEY` | POST `/v1/<model>`, GET `polling_url` |
 
-Three of the five sign with `Bearer`, so the hostname is the only thing keeping the BytePlus,
+Three providers sign with `Bearer`, so the hostname is the only thing keeping the BytePlus,
 Kling and QwenCloud keys apart. `is_ark` / `is_kling` / `is_qwen` compare the parsed hostname
 exactly - a lookalike host matches none of them.
+
+## One form layout, one naming scheme
+
+Every model page lays its fields out in the same order:
+
+1. Mode / task selector (where the model has one)
+2. Prompt, then the prompt variables (image models), then a negative prompt (where supported)
+3. Inputs: Source image / First frame, Last frame, Reference images, Reference videos, Reference audio, masks
+4. Aspect ratio / size, Resolution, Duration, Number of images
+5. Model-specific knobs (camera, steps, guidance, placement...)
+6. Output format, then Seed, then app-side toggles (Outlier guard)
+
+The same input carries the same label on every page (a still to edit is **Source image**, a
+video's opening and closing stills are **First frame** / **Last frame**, extra stills are
+**Reference images**). Forms expose media controls only. These are pinned in each model's
+`shape()` and have no control anywhere:
+
+| Pinned | Value | Where |
+|---|---|---|
+| Watermark | off | BytePlus, Kling, Qwen-Image, Wan |
+| Generated audio | off | BytePlus Seedance, Kling, fal Seedance / Kling 2.6, Wan |
+| Multi-shot | off | Kling 3.0, Kling 3.0 Omni |
+| LLM prompt rewrite | off | Qwen-Image (`prompt_extend`), FLUX 3 Edit (`enable_prompt_expansion`), bfl (`prompt_upsampling`) |
+| Safety | provider default | fal checkers on; FLUX 3 Edit tolerance 4; bfl tolerance 2 |
+| Gemini response | image only, 1 candidate, no thought images | every Nano Banana model |
+
+Saved files are named `<input>_<code>.<ext>` after the first input image (single or
+multi-image field alike), or `<code>_<folder>.<ext>` when there is no input image. Codes are
+family + version + variant; a model reached through fal.ai as well as its own API gets `-fal`:
+
+| Image | Code | Video | Code |
+|---|---|---|---|
+| Nano Banana 2.1 / 2 / 2 Lite / Pro / 2.5 | `nb21` `nb2` `nb2l` `nbp` `nb25` | Kling 3.0 / motion control | `k30` `k30mc` |
+| Qwen-Image 3.0 Pro / 2.1 Pro / 2.1 Turbo | `qi30p` `qi21p` `qi21t` | Kling 3.0 Omni / O1 | `k30o` `ko1` |
+| Seedream 5.5 / 5.0 pro (BytePlus) | `sd55p` `sd5p` | Kling 2.6 / motion control / 2.5 Turbo | `k26` `k26mc` `k25t` |
+| Seedream 5 Pro Edit (fal) | `sd5pe` | Kling 2.6 Pro / 2.5 Turbo (fal) | `k26-fal` `k25t-fal` |
+| FLUX 3 Edit / FLUX 2 Pro Outpaint (fal) | `fx3e` `fx2po` | Seedance 2.5 / 2.0 / 2.0 fast / 2.0 mini (BytePlus) | `se25` `se20` `se20f` `se20m` |
+| Bria FIBO Expand 1.5 (fal) | `fibo15x` | Seedance 1.5 Pro (fal) | `sd15` |
+| FLUX.1 Kontext pro / Expand pro (bfl) | `fx1kp` `fx1xp` | Wan3.0 / Prime | `wan30` `wan30p` |
+| Bria Relight / Enhance / Increase Resolution / Vehicle Reflections / Harmonize | `brlt` `benh` `bures` `bvrfl` `bvhrm` | Gemini Omni Flash 1.2 / 1.1 | `omni12` `omni11` |
+
+`node test_naming.js` checks every reachable code is unique and that multi-image models are
+named after their input.
 
 ## Google Gemini Images
 
 Under **Image Editors → Google Gemini Images**, choose Nano Banana 2.1,
 Nano Banana 2 (Gemini 3.1 Flash Image), Nano Banana 2 Lite, Nano Banana Pro,
 or the original Nano Banana (Gemini 2.5 Flash Image; restricted legacy access).
-Uses the existing `GEMINI_API_KEY` and `models/:generateContent` proxy/auth path.
+Uses `GEMINI_API_KEY` and the `models/:generateContent` proxy/auth path.
 
 Upload a source image plus optional references and describe the edit. A prompt
 without images generates a new image. Output uses the existing preview, automatic
 save, and image post-generation scripts. Inline results are first stored locally;
 thought images are not saved as final images. No provider credentials enter the UI.
 
-Nano Banana Pro defaults to **9:16, 2K, IMAGE, 1 candidate**, with thoughts off.
-Candidate Count, Response Content and Return Thoughts are hidden; Seed remains editable.
-Other Gemini forms are unchanged.
+Every Nano Banana model has the same form: prompt, prompt variables, source image, reference
+images, aspect ratio (default 9:16), resolution (default 2K where offered) and seed. Requests ask
+for an image-only response with one candidate and thoughts off (the 2.5 model has no thinking
+config, so that part is left out there).
 
 ### Prompt variables
 
@@ -57,25 +102,12 @@ original placeholders, so Load can reuse them with different selections. Choices
 switching tabs during the session; Clear inputs resets them. Only placeholders actually
 used in the template require a selection before queueing. Prompts without placeholders
 work as before. The resolved text, not the placeholders or dropdown fields, is sent to the provider.
-Available on Nano Banana Pro, both Seedream models, FLUX.1 Kontext and the Qwen-Image models. Check with `node test_prompt_variables.js`.
-
-On the other models, controls cover aspect ratio, model-specific resolution and thinking levels,
-response modalities, sampling, seed, token/candidate limits, stop sequences,
-penalties, input media resolution, system instructions, safety settings, and
-supported search tools. Optional **Conversation history** accepts REST contents
-including model thought signatures. **Advanced generation config** and **Advanced
-request parameters** expose remaining REST fields (including toolConfig, labels,
-continuationToken, serviceTier, store). Explicit form controls override matching
-advanced fields; form-built contents/config override request-level equivalents.
-Leave optional controls blank for Google defaults. Model support varies: generic
-REST fields are not a promise that every model accepts every combination.
+Available on every image model that takes a prompt (Nano Banana, Qwen-Image, Seedream, FLUX 3
+Edit, FIBO Expand, FLUX.1 Kontext and Expand). Check with `node test_prompt_variables.js`.
 
 Limits: 14 image inputs, 20 MB total inline request; original Nano Banana works
 best with up to 3 references. Lite is 1K only; 512 is available only on Nano Banana 2.
-Google Search is offered on 2.1, 2 and Pro (image search only on 2.1/2). Pro has
-no adjustable thinking level; the original has no thinking/resolution control.
-Output format/compression fields in the SDK's ImageConfig are Vertex-only, not
-Gemini Developer API controls. There is no separate negative-prompt parameter.
+There is no separate negative-prompt parameter.
 
 Verified against Google's [model catalogue](https://ai.google.dev/gemini-api/docs/models),
 [REST image guide](https://ai.google.dev/gemini-api/docs/generate-content/image-generation),
@@ -125,7 +157,9 @@ The long version, if you would rather do it by hand:
    QWENCLOUD_API_KEY=sk-ws-...
    BYTEPLUS_API_KEY=your_byteplus_key_here
    FAL_KEY=your_fal_key_here
-   ENHANCOR_API_KEY=only_needed_with_ENHANCOR=1
+   GEMINI_API_KEY=...
+   BRIA_API_KEY=...
+   BFL_API_KEY=...
    ```
    Keys stay server-side. The browser never sees them and they are redacted in the console log.
    The header carries a badge per provider; any of them can be missing and the tabs belonging to
@@ -167,15 +201,13 @@ file has to be served somewhere their workers can reach it, which is all the tun
 It is not equally removable per provider, and only the blockers below are verified here:
 
 - **BytePlus refuses inline uploads for reference videos** outright (confirmed 20/08/2026).
-- **Enhancor requires a reachable `webhookUrl` on every endpoint**, so it cannot run without one
-  at any file size.
 - fal is polled rather than webhooked and is believed to accept its own storage URLs and data
   URIs, which would make it tunnel-free - **not tested from here**.
 - Kling's media parts are documented as a `url`. Its fetcher reports "not valid base64" on a
   malformed URL, which suggests the field is dual-mode, but that is inference, not a test.
 
 So the tunnel stays. Removing it would mean a second upload path per provider and would still
-leave BytePlus reference videos and Enhancor dead.
+leave BytePlus reference videos dead.
 
 ## What is exposed, and for how long
 
@@ -194,7 +226,7 @@ The tunnel is a reverse proxy, not storage. Files only ever live in `uploads/` o
 
 ## Tabs
 
-The nav is three guarded-switch groups plus standalone Gallery and Configuration switches. Lift a guard to see the
+The nav is two guarded-switch groups plus standalone Gallery and Configuration switches. Lift a guard to see the
 models inside; picking one latches that switch and loads its form.
 
 **Image Editors**
@@ -202,28 +234,28 @@ models inside; picking one latches that switch and loads its form.
 | Tab | Provider | Endpoint |
 |---|---|---|
 | QwenCloud Qwen-Image | QwenCloud | publisher page: `qwen-image-3.0-pro` on `/multimodal-generation/generation` - text to image, or edit with 1-3 reference images, 1-6 outputs, synchronous |
-| Dola-Seedream-5.0-pro | BytePlus | `/images/generations`, model `dola-seedream-5-0-pro-260628` - up to 10 reference images, synchronous |
-| fal.ai | fal.ai | publisher page: FLUX 3 Edit (`blackforestlabs/flux-3/edit-image`, opens here, up to 10 reference images), Bria FIBO Expand 1.5 (`bria/fibo-edit-1.5/expand`, outpaint onto a larger canvas), Seedream 5 Pro Edit (`bytedance/seedream/v5/pro/edit`, up to 10 reference images, 1-6 outputs) |
+| Google Gemini Images | Google | publisher page: Nano Banana 2.1, 2, 2 Lite, Pro, 2.5 on `/models/{id}:generateContent` |
+| Bytedance | BytePlus | publisher page: Dola-Seedream-5.5 and 5.0-pro on `/images/generations` - up to 10 reference images, synchronous |
+| fal.ai | fal.ai | publisher page: FLUX 3 Edit (`blackforestlabs/flux-3/edit-image`, opens here, up to 10 reference images), Bria FIBO Expand 1.5 (`bria/fibo-edit-1.5/expand`, outpaint onto a larger canvas), Seedream 5 Pro Edit (`bytedance/seedream/v5/pro/edit`, up to 10 reference images, 1-6 outputs), FLUX 2 Pro Outpaint |
+| bria.ai | Bria | publisher page: Relight, Enhance, Increase Resolution, Vehicle Reflections, Vehicle Harmonize |
+| bfl.ai | bfl.ai | publisher page: FLUX.1 Kontext [pro], FLUX.1 Expand [pro] |
 
-**Video Generators** - four publisher pages, each with its own model drop-down.
+**Video Generators** - five publisher pages, each with its own model drop-down.
 
 | Page | Models |
 |---|---|
 | QwenCloud Wan-Video | `wan3.0-video`, `wan3.0-video-prime` (same inputs, faster, double the price) - text, first/last frame, or up to 10 image / 5 video / 5 audio references plus a document or web link, 2-30s or smart duration, 480P-1080P |
+| Google (Omni) | `gemini-omni-1.2-flash`, `gemini-omni-1.1-flash` |
 | Kling AI | Kling 3.0 (+ motion control), 3.0 Omni, O1, 2.6 (+ motion control), 2.5 Turbo |
-| BytePlus Seedance | `dreamina-seedance-2-5-260628` (480p/720p, to 30s, 30 image / 10 video / 10 audio refs), `dreamina-seedance-2-0-260128` (to 4k, 4-15s), `-2-0-fast-`, `-2-0-mini-`, `seedance-1-5-pro-251215` (first + last frame only) |
+| BytePlus Seedance | `dreamina-seedance-2-5-260628` (480p/720p, to 30s, 30 image / 10 video / 10 audio refs), `dreamina-seedance-2-0-260128` (to 4k, 4-15s), `-2-0-fast-`, `-2-0-mini-` |
 | fal.ai | `fal-ai/kling-video/v2.5-turbo/pro/image-to-video` (opens here), `fal-ai/bytedance/seedance/v1.5/pro/image-to-video`, `fal-ai/kling-video/v2.6/pro/image-to-video` |
 
-**Gallery** - webhook results with save-to-disk, plus request history.
+**Gallery** - the post-gen console and this session's request history.
 
 **Configuration** - the prompt-variable values and the post-gen scripts, up to eight per category.
 Both are stored in `config.json` next to `server.py`, which is gitignored. The first run creates it
 and moves any `POSTVIDGEN_n` / `POSTIMGGEN_n` lines out of `.env`; the removed lines are kept in
 `config_backups/`. The tab works only on the computer running the server, not through the tunnel.
-
-The Enhancor tabs (Skin, Portrait, Image Editor F/A, Kora, Upscale, Detailed, and five video
-models) are hidden while the switch is off. Turning it on refills the Portrait Enhancors group,
-which is otherwise empty and so disappears with them.
 
 ### Publisher pages
 
@@ -397,15 +429,16 @@ and from the wire, and the tests keep it that way.
 
 | Tab | Endpoint | Notes |
 |---|---|---|
-| Kling 3.0 | `/image-to-video/kling-3.0` | first + optional last frame, up to 3 elements, multi-shot prompts, 720p/1080p/4k, 3-15s |
+| Kling 3.0 | `/image-to-video/kling-3.0` | first + optional last frame, up to 3 elements, 720p/1080p/4k, 3-15s |
 | Kling 3.0 (motion control) | `/motion-control/kling-3.0` | mode on the same tab - appearance image + motion video, 1 element, character orientation |
 | Kling 3.0 Omni | `/omni-video/kling-3.0-omni` | adds reference images, a feature video and base-video editing; aspect ratio |
-| Kling O1 | `/omni-video/kling-o1` | same input set, 720p/1080p, 3-10s, no multi-shot |
+| Kling O1 | `/omni-video/kling-o1` | same input set, 720p/1080p, 3-10s |
 | Kling 2.6 | `/image-to-video/kling-2.6` | first + optional last frame, 720p/1080p, 5s/10s |
 | Kling 2.6 (motion control) | `/motion-control/kling-2.6` | as 3.0's, without elements |
 | Kling 2.5 Turbo | `/image-to-video/kling-2.5-turbo` | first + optional last frame, 720p/1080p, 5s/10s |
 
-**House defaults.** 10s on every i2v tab (12s on 3.0), 720p, and 3.0 opens single-shot. 2.6 and
+**House defaults.** 10s on every i2v tab (12s on 3.0) and 720p. Multi-shot is pinned off on 3.0
+and 3.0 Omni, the two models that take it, and there is no control for it. 2.6 and
 2.5 Turbo only take a last frame at 1080p, so on both tabs the resolution select narrows to 1080p
 the moment a last frame lands and reopens when it is cleared - the form never offers the 720p the
 validator refuses. fal's Kling endpoints have no resolution field, so their tabs only say so.
@@ -463,7 +496,7 @@ image   POST /api/v3/images/generations           -> {"data": [{"url": "..."}]} 
 ```
 
 Video bodies carry scalars at the top level (`resolution`, `ratio`, `duration`, `seed`,
-`generate_audio`, `watermark`, `return_last_frame`) and media in a `content` array of typed parts,
+`return_last_frame`, plus `generate_audio` and `watermark`, both pinned `false`) and media in a `content` array of typed parts,
 each tagged with the job it does:
 
 ```json
@@ -472,7 +505,7 @@ each tagged with the job it does:
              {"type": "image_url", "image_url": {"url": "..."}, "role": "first_frame"},
              {"type": "image_url", "image_url": {"url": "..."}, "role": "reference_image"},
              {"type": "video_url", "video_url": {"url": "..."}}],
- "resolution": "720p", "ratio": "16:9", "duration": 8, "generate_audio": true}
+ "resolution": "720p", "ratio": "16:9", "duration": 8, "generate_audio": false, "watermark": false}
 ```
 
 `arkShape()` does that conversion from the flat form fields; `test_byteplus.js` pins the output.
@@ -486,20 +519,14 @@ reports on everything else.
 - **Unknown body fields are ignored, not rejected** - a typo fails silently and the model uses its
   default. Every field the tabs send was confirmed recognised.
 - **The task type is inferred from the content roles**: text alone is `t2v`, a `first_frame` is
-  `i2v`, first + last is `flf2v`, a `reference_image` is `r2v`. Seedance **1.5-pro rejects `r2v`
-  outright**, which is why that tab offers first and last frame and no reference lists at all.
+  `i2v`, first + last is `flf2v`, a `reference_image` is `r2v`.
 - Roles are how the platform tells a reference from a frame: `first_frame`, `last_frame`,
   `reference_image`, `reference_video`, `reference_audio`. An unknown role is a hard 400.
 - A `last_frame` alone is refused; `reference_audio` cannot be the only reference on the 2.0
   series (2.5 does support audio-only).
-- **Seedance 1.5-pro is an A/B pair** across ModelArk and fal, same model both sides, shared
-  defaults pinned to the same values (9:16, 720p, 5s, audio off, camera fixed) so the platform is
-  the only variable. fal's own defaults are 16:9, audio on, camera free; the tab overrides all
-  three. fal's endpoint is image-to-video only, so give both tabs a first frame - ModelArk will
-  silently run text-to-video from the same prompt otherwise.
-- `camera_fixed` is offered on the 1.5-pro tab **only** - their reference lists three supported
-  models and none of the 2.x tabs are among them. `true` appends a fixed-camera instruction to the
-  prompt rather than constraining the model, so the result is not guaranteed.
+- Seedance 1.5 Pro is no longer offered on ModelArk; it stays on the fal.ai page
+  (`fal-ai/bytedance/seedance/v1.5/pro/image-to-video`, output code `sd15`) with the camera fixed
+  and audio off.
 - Seedream's pixel ceiling is **4,624,220**, quoted by the validator. `watermark` has no control
   on the Dola form; it is pinned `false` in `shape()`, because the platform default is on.
 
@@ -542,11 +569,10 @@ Both post the same envelope: `model` at the top, inputs under `input`, every kno
 **Qwen-Image-3.0-Pro.** The prompt goes as `input.messages[0].content[0].text` (up to 4,500
 tokens) and reference images as `{image: url}` parts after it, addressed as `Image 1`, `Image 2`,
 `Image 3` in the prompt - any image switches the model from text-to-image into edit. `size` is free-form `width*height` between 512x512 and 2048x2048 of
-area, billed in two tiers (1k / 2k), so the chips offer one size per tier per shape. `agent`
-rewrite mode is text-to-image only and the API 400s rather than ignoring it with an image in
-play, so the page drops it back to `direct` in that case. `enable_thinking` requires
-`prompt_extend`, so it and the rewrite mode fold away when the rewrite is switched off and
-neither reaches the body. `negative_prompt` is in their API
+area, billed in two tiers (1k / 2k), so the chips offer one size per tier per shape. The LLM
+prompt rewrite (`prompt_extend`, on by default at the API) and the watermark are pinned off, so
+thinking and rewrite mode never apply. 2.1 Pro and Turbo share the form with up to 10
+references and no negative prompt. `negative_prompt` (3.0 only) is in their API
 reference but their model guide lists Qwen-Image as ignoring it - the box stays, as a request.
 
 **Wan3.0-Video.** Either a prompt or at least one media input. Media is a typed list -
@@ -592,7 +618,7 @@ than building them - for a nested endpoint id like `bytedance/seedream/v5/pro/ed
 path is *not* the endpoint id, so constructing it by hand gets a 404.
 
 **Seedream 5 Pro Edit** - `image_urls` (required, up to 10; past 10 only the last 10 count),
-`prompt` (required), `image_size`, `num_images` (1-6), `output_format`, `enable_safety_checker`.
+`prompt` (required), `image_size`, `num_images` (1-6), `output_format` (the safety checker stays at fal's default, on).
 `image_size` is a union: an enum arm or an object `{width, height}`. The form drops the enum arm
 and offers the same 12 chips as the Dola tab so the two can be run against each other on one size.
 There is **no `seed`** on this endpoint - genuinely absent from the schema, re-confirmed against
@@ -631,8 +657,7 @@ All offline unless noted:
 ```
 python test_server.py          python test_save_naming.py     python test_postprocess.py
 node   test_kling.js           node   test_byteplus.js        node   test_fal_fields.js
-node   test_video_fields.js    node   test_prompt_store.js    node   test_qwen.js
-python test_user_config.py     python test_config.py
-python test_skin_matrix.py     # live, needs the Enhancor key, costs nothing:
-                               # every payload targets an unresolvable image host
+node   test_naming.js          node   test_prompt_store.js    node   test_qwen.js
+node   test_gemini_images.js   node   test_gemini_video.js    node   test_prompt_variables.js
+node   test_job_status.js      python test_user_config.py     python test_config.py
 ```
