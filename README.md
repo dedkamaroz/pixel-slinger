@@ -117,7 +117,7 @@ Offline tests: `node test_gemini_images.js`.
 
 ## Start / stop
 
-**First run:** double-click `setup.bat` once (see [Setup](#setup)).
+**First run:** install with `PixelSlinger-Setup.exe` (see [Install](#install-windows-installer)), or run `setup.bat` once (see [Setup (by hand)](#setup-by-hand)).
 
 **Start:** double-click `start.bat`. It first pulls the latest `main` from GitHub (fast-forward
 only - a copy without git, or with a local edit in the way, just starts as it is), then a console
@@ -139,7 +139,32 @@ check nothing is left over:
 Get-Process cloudflared -EA SilentlyContinue     # should return nothing
 ```
 
-## Setup
+## Install (Windows installer)
+
+**You need at least one API key** from one of the 7 providers (Kling AI, BytePlus ModelArk,
+fal.ai, QwenCloud, Google Gemini, Bria, bfl.ai) before you start - the installer will not finish
+without one. One key that covers images and one that covers videos is recommended.
+
+1. Download `PixelSlinger-Setup.exe` from the [Releases page](https://github.com/dedkamaroz/pixel-slinger/releases).
+2. Run it. It is not code-signed, so Windows SmartScreen may say "Windows protected your PC":
+   click **More info**, then **Run anyway**.
+3. Enter your key(s) on the **API keys** page and click through to **Install**.
+
+It installs for your user only (no admin) into `%LOCALAPPDATA%\PixelSlinger` and downloads, each
+pinned to a version and checked against its SHA-256: a private Python (official embeddable build,
+in `.python\`), a private Git (`.mingit\`, only if Git is not installed already), cloudflared, and
+the app itself from GitHub - so it updates itself on every start like a cloned copy. Start Menu
+entries: **Pixel Slinger**, **Pixel Slinger - API keys** (opens `.env` in Notepad - restart the app
+after saving), **Stop Pixel Slinger** and **Uninstall**. Running the installer again repairs or
+updates an install and keeps your keys. Uninstalling asks whether to delete your results, saved
+prompts, settings and keys; it keeps them unless you say yes.
+
+Building it: install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then
+`"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\pixel-slinger.iss`, which writes
+`installer\Output\PixelSlinger-Setup.exe`. Download URLs and hashes are pinned at the top of the
+script; `/privategit=1` forces the private Git path for testing.
+
+## Setup (by hand)
 
 **The short version:** download the repo (green **Code** button on GitHub -> **Download ZIP**, then
 right-click the zip -> Extract All; or `git clone` if you have git - a cloned copy updates itself

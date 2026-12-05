@@ -20,3 +20,10 @@ config.json.*
 user_config.json
 user_config.json.*
 config_backups/
+
+# installer: private runtimes, Inno uninstaller, build output
+.python/
+.mingit/
+unins*.exe
+unins*.dat
+installer/Output/

@@ -4,6 +4,8 @@ cd /d "%~dp0"
 rem setup.bat drops cloudflared.exe next to this file rather than installing it, so look
 rem here first; an installed copy on PATH still wins if there is no local one.
 set "PATH=%~dp0;%PATH%"
+rem The installer puts a private Git in .mingit\ when the machine has none.
+if exist "%~dp0.mingit\cmd\git.exe" set "PATH=%~dp0.mingit\cmd;%PATH%"
 
 rem --- update from GitHub -----------------------------------------------------------
 rem Pulls the latest main before starting, so a copy on another machine stays current
@@ -22,8 +24,10 @@ if not exist .env (
   pause & exit /b 1
 )
 
+rem The installer's private Python (.python\) wins; otherwise a system one from setup.bat.
 set PY=
-py -3 --version >nul 2>&1 && set "PY=py -3"
+if exist "%~dp0.python\python.exe" set PY="%~dp0.python\python.exe"
+if not defined PY (py -3 --version >nul 2>&1 && set "PY=py -3")
 if not defined PY (python --version >nul 2>&1 && set "PY=python")
 if not defined PY (
   echo Python not found - run setup.bat first.
