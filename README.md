@@ -210,13 +210,39 @@ The long version, if you would rather do it by hand:
    every job fails on their side - fal with a download error, Kling with `Something went wrong
    when we tried to get the contents of the file`, BytePlus with a fetch failure.
 
-## The tunnel
+## The tunnel (and Direct upload mode)
 
 By default the server opens a `cloudflared` quick tunnel at startup; its hostname is random and
 **changes every restart** - the proxy rewrites the input URLs per request. Set `TUNNEL_SSH_HOST`
 in `.env` to instead hold a reverse SSH tunnel to your own VPS at a fixed `https://<host>`,
 reconnecting automatically if it drops; because that lives in the gitignored `.env`, the choice
 is per-machine. Either way, if the tunnel drops the badge goes red; restart with `start.bat`.
+
+If you do not want to run `cloudflared` or expose `uploads/` over a public tunnel, open the
+**Configuration** tab and switch **Upload mode** to **Direct (no tunnel, provider-native)**, then
+save. The change takes effect immediately (no restart needed), stops any running tunnel, and turns
+the header badge to `UPLOAD DIRECT`. In Direct mode the server resolves local `/files/` uploads per
+provider at submit time:
+
+- **Google Gemini:** inline base64 (same as Tunnel mode).
+- **Kling AI, BytePlus:** images inline as `data:` URIs; video/audio inputs upload via fal CDN (`FAL_KEY`).
+- **QwenCloud / Wan:** Qwen-Image inputs inline as `data:` URIs (up to 10 MB); Wan video inputs and
+  larger assets upload to DashScope temporary OSS (`oss://...`) using `QWENCLOUD_API_KEY`.
+- **bfl.ai, Bria v2:** raw base64 inline.
+- **fal.ai, Bria v1:** uploads to fal CDN v3 (`FAL_KEY`). Image inputs fall back to `freeimage.host`
+  when `FAL_KEY` is missing or fal CDN hits a transient error; if `FREEIMAGE_API_KEY` is not in
+  `.env` yet, the server fetches the public guest key from https://freeimage.host/api once and
+  saves it to `.env` automatically (or click **Fetch freeimage.host key now** in Configuration).
+
+Inputs uploaded to fal's CDN do not stay there. The server records each one in `.fal_uploads.json`
+(gitignored) with the jobs that use it, and deletes it through fal's storage API once a status poll
+shows every one of those jobs finished or failed, or at once if the provider refuses the submit or
+answers synchronously. A timeout or 5xx on submit may still have started a job, so those inputs are
+left for an age sweep: 6 hours for an upload no job claimed, 24 hours otherwise. The sweep runs at
+startup and as jobs come and go, so a crash or a closed tab does not leave files behind. Uploads also
+ask fal for a 24-hour expiry, but in testing fal did not enforce it, so the delete is what counts.
+DashScope's `oss://` files expire on their own after 48 hours. `freeimage.host` has no delete API,
+so anything sent there stays.
 
 ## Why a tunnel is needed
 
@@ -278,10 +304,11 @@ models inside; picking one latches that switch and loads its form.
 
 **Gallery** - the post-gen console and this session's request history.
 
-**Configuration** - the prompt-variable values and the post-gen scripts, up to eight per category.
-Both are stored in `config.json` next to `server.py`, which is gitignored. The first run creates it
-and moves any `POSTVIDGEN_n` / `POSTIMGGEN_n` lines out of `.env`; the removed lines are kept in
-`config_backups/`. The tab works only on the computer running the server, not through the tunnel.
+**Configuration** - upload mode (`Tunnel` or `Direct`), prompt-variable values, and post-gen scripts
+(up to eight per category). All three are stored in `config.json` next to `server.py`, which is
+gitignored. The first run creates it and moves any `POSTVIDGEN_n` / `POSTIMGGEN_n` lines out of
+`.env`; the removed lines are kept in `config_backups/`. The tab works only on the computer running
+the server, not through the tunnel.
 
 ### Publisher pages
 

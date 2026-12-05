@@ -10,6 +10,7 @@ cloudflared.exe
 temp/
 .serena/
 .ssh_known_hosts
+.fal_uploads.json*
 tunnel/
 cf.log
 url.txt
