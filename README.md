@@ -56,7 +56,7 @@ family + version + variant; a model reached through fal.ai as well as its own AP
 
 | Image | Code | Video | Code |
 |---|---|---|---|
-| Nano Banana 2.1 / 2 / 2 Lite / Pro / 2.5 | `nb21` `nb2` `nb2l` `nbp` `nb25` | Kling 3.0 / motion control | `k30` `k30mc` |
+| Nano Banana 2.1 / 2 Lite / Pro / 2.5 | `nb21` `nb2l` `nbp` `nb25` | Kling 3.0 / motion control | `k30` `k30mc` |
 | Qwen-Image 3.0 Pro / 2.1 Pro / 2.1 Turbo | `qi30p` `qi21p` `qi21t` | Kling 3.0 Omni / O1 | `k30o` `ko1` |
 | Seedream 5.5 / 5.0 pro (BytePlus) | `sd55p` `sd5p` | Kling 2.6 / motion control / 2.5 Turbo | `k26` `k26mc` `k25t` |
 | Seedream 5 Pro Edit (fal) | `sd5pe` | Kling 2.6 Pro / 2.5 Turbo (fal) | `k26-fal` `k25t-fal` |
@@ -71,7 +71,7 @@ named after their input.
 ## Google Gemini Images
 
 Under **Image Editors → Google Gemini Images**, choose Nano Banana 2.1,
-Nano Banana 2 (Gemini 3.1 Flash Image), Nano Banana 2 Lite, Nano Banana Pro,
+Nano Banana 2 Lite, Nano Banana Pro,
 or the original Nano Banana (Gemini 2.5 Flash Image; restricted legacy access).
 Uses `GEMINI_API_KEY` and the `models/:generateContent` proxy/auth path.
 
@@ -106,7 +106,7 @@ Available on every image model that takes a prompt (Nano Banana, Qwen-Image, See
 Edit, FIBO Expand, FLUX.1 Kontext and Expand). Check with `node test_prompt_variables.js`.
 
 Limits: 14 image inputs, 20 MB total inline request; original Nano Banana works
-best with up to 3 references. Lite is 1K only; 512 is available only on Nano Banana 2.
+best with up to 3 references. Lite is 1K only.
 There is no separate negative-prompt parameter.
 
 Verified against Google's [model catalogue](https://ai.google.dev/gemini-api/docs/models),
@@ -234,7 +234,7 @@ models inside; picking one latches that switch and loads its form.
 | Tab | Provider | Endpoint |
 |---|---|---|
 | QwenCloud Qwen-Image | QwenCloud | publisher page: `qwen-image-3.0-pro` on `/multimodal-generation/generation` - text to image, or edit with 1-3 reference images, 1-6 outputs, synchronous |
-| Google Gemini Images | Google | publisher page: Nano Banana 2.1, 2, 2 Lite, Pro, 2.5 on `/models/{id}:generateContent` |
+| Google Gemini Images | Google | publisher page: Nano Banana 2.1, 2 Lite, Pro, 2.5 on `/models/{id}:generateContent` |
 | Bytedance | BytePlus | publisher page: Dola-Seedream-5.5 and 5.0-pro on `/images/generations` - up to 10 reference images, synchronous |
 | fal.ai | fal.ai | publisher page: FLUX 3 Edit (`blackforestlabs/flux-3/edit-image`, opens here, up to 10 reference images), Bria FIBO Expand 1.5 (`bria/fibo-edit-1.5/expand`, outpaint onto a larger canvas), Seedream 5 Pro Edit (`bytedance/seedream/v5/pro/edit`, up to 10 reference images, 1-6 outputs), FLUX 2 Pro Outpaint |
 | bria.ai | Bria | publisher page: Relight, Enhance, Increase Resolution, Vehicle Reflections, Vehicle Harmonize |

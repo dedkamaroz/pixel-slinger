@@ -12,7 +12,6 @@ const {pVideoFields, pPrepareVideos} = new Function(
   "\nreturn {pVideoFields, pPrepareVideos};")();
 const models = [
   ["nb21", "gemini-nano-banana-2.1", ["1K","2K","4K"], "nb21"],
-  ["nb2", "gemini-3.1-flash-image", ["512","1K","2K","4K"], "nb2"],
   ["nb2lite", "gemini-3.1-flash-lite-image", ["1K"], "nb2l"],
   ["nbpro", "gemini-3-pro-image", ["1K","2K","4K"], "nbp"],
   ["nb", "gemini-2.5-flash-image", null, "nb25"],
@@ -20,7 +19,7 @@ const models = [
 const spec = (s,n) => s.fields.find(f => f[0] === n)?.[3];
 assert(GROUPS[0].items.some(([id]) => id === "pubGoogleImage"));
 assert.deepStrictEqual(PUBLISHERS.pubGoogleImage.models.map(m => m[0]), models.map(m => m[0]));
-// Every Nano Banana form carries media controls only: the Pro set, on all five models.
+// Every Nano Banana form carries media controls only: the Pro set, on all four models.
 for (const [id, model, sizes, abbr] of models) {
   const s = SERVICES[id];
   assert.strictEqual(s.geminiImage, model);
@@ -164,7 +163,7 @@ assert.deepStrictEqual(imageResults({candidates:[{content:{parts:[{inlineData:{m
     assert(fs.readFileSync(result.path).equals(Buffer.from(png,"base64")));
     console.log("Local inline output upload, HTTP preview and save: byte-for-byte PASS");
   }
-  console.log("Gemini image editors: 5 models, fields, shaping, prep, output filtering and real dispatch PASS");
+  console.log("Gemini image editors: 4 models, fields, shaping, prep, output filtering and real dispatch PASS");
 })().catch(e=>{console.error(e);process.exitCode=1;});
 
 

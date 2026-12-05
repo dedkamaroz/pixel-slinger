@@ -39,7 +39,7 @@ assert.strictEqual(wire.generationConfig.candidateCount,1);
 // Prompt variables now ride on Nano Banana Pro plus both Seedream models, FLUX.1 Kontext,
 // and all three Qwen-Image models. Every other service must stay free of them.
 // Every image model with a prompt carries the variables; video models do not.
-const VAR_MODELS=["nb21","nb2","nb2lite","nbpro","nb","sd55pro","sd5pro","seedream5edit","flux3edit","fiboexpand","bflkontext","bflexpand","qwenimg30pro","qwenimg21pro","qwenimg21turbo"];
+const VAR_MODELS=["nb21","nb2lite","nbpro","nb","sd55pro","sd5pro","seedream5edit","flux3edit","fiboexpand","bflkontext","bflexpand","qwenimg30pro","qwenimg21pro","qwenimg21turbo"];
 for (const id of VAR_MODELS) {
   const svc=SERVICES[id];
   assert(svc,`${id} missing`);

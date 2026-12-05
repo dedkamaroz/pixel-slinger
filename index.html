@@ -1684,7 +1684,6 @@ const geminiImage = (model, title, abbr, sizes, wide=false, thoughts=true) => ({
 });
 const geminiImageModels = {
   nb21:geminiImage("gemini-nano-banana-2.1","Nano Banana 2.1 - latest image generation and editing","nb21",["1K","2K","4K"],true),
-  nb2:geminiImage("gemini-3.1-flash-image","Nano Banana 2 - Gemini 3.1 Flash Image","nb2",["512","1K","2K","4K"],true),
   nb2lite:geminiImage("gemini-3.1-flash-lite-image","Nano Banana 2 Lite - fast 1K image editing","nb2l",["1K"]),
   nbpro:geminiImage("gemini-3-pro-image","Nano Banana Pro - Gemini 3 Pro Image","nbp",["1K","2K","4K"]),
   nb:geminiImage("gemini-2.5-flash-image","Nano Banana - Gemini 2.5 Flash Image (legacy access required)","nb25",null,false,false),
@@ -2112,8 +2111,7 @@ const PUBLISHERS = {
   pubGoogleImage: {
     brand:"google", name:"GOOGLE", tail:"GEMINI IMAGES",
     sub:"Nano Banana image generation &amp; editing &middot; generativelanguage.googleapis.com",
-    models:[["nb21","Nano Banana 2.1"], ["nb2","Nano Banana 2 (Gemini 3.1 Flash)"],
-            ["nb2lite","Nano Banana 2 Lite"], ["nbpro","Nano Banana Pro"], ["nb","Nano Banana (legacy access)"]] },
+    models:[["nb21","Nano Banana 2.1"], ["nb2lite","Nano Banana 2 Lite"], ["nbpro","Nano Banana Pro"], ["nb","Nano Banana (legacy access)"]] },
   pubGoogle: {
     brand:"google", name:"GOOGLE", tail:"GEMINI",
     sub:"Omni Flash 1.2 / 1.1 &middot; generativelanguage.googleapis.com",
