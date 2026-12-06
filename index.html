@@ -75,7 +75,7 @@
   .brand .b1 { color: var(--accent); }
   .brand .b2 { color: var(--blue); }
   .brand small { font-size: 11px; letter-spacing: .34em; color: var(--dim); white-space: nowrap; }
-  .badges { margin-left: auto; display: flex; gap: 6px; font-size: 12px; letter-spacing: .18em; }
+  .badges { margin-left: auto; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; text-align: center; font-size: 12px; letter-spacing: .18em; }
   .badge { padding: 5px 9px; border: 1px solid var(--line); background: #0A0C0D; color: var(--muted); font-weight: 700; }
   .badge.ok   { color: #04170C; background: var(--good);    border-color: var(--good); }
   .badge.bad  { color: #2a0b08; background: var(--armed);   border-color: var(--armed); }
@@ -470,14 +470,14 @@
       <small>SYS-04//NODE</small>
     </div>
     <span class="badges">
-      <span class="badge" id="b-fal">FAL.AI KEY ?</span>
-      <span class="badge" id="b-ark">BYTEPLUS KEY ?</span>
-      <span class="badge" id="b-kling">KLING KEY ?</span>
-      <span class="badge" id="b-qwen">QWEN KEY ?</span>
-      <span class="badge" id="b-gemini">GEMINI KEY ?</span>
-      <span class="badge" id="b-bria">BRIA KEY ?</span>
-      <span class="badge" id="b-bfl">BFL KEY ?</span>
-      <span class="badge" id="b-tun">TUNNEL ?</span>
+      <span class="badge" id="b-fal">FAL.AI</span>
+      <span class="badge" id="b-ark">BYTEPLUS</span>
+      <span class="badge" id="b-kling">KLING</span>
+      <span class="badge" id="b-qwen">QWEN</span>
+      <span class="badge" id="b-gemini">GEMINI</span>
+      <span class="badge" id="b-bria">BRIA</span>
+      <span class="badge" id="b-bfl">BFL</span>
+      <span class="badge" id="b-tun">TUNNEL</span>
     </span>
   </div>
   <div class="hdr-bar">
@@ -816,24 +816,24 @@ async function refreshConfig(){
         kl = document.getElementById("b-kling"), qw = document.getElementById("b-qwen"),
         gm = document.getElementById("b-gemini"), br = document.getElementById("b-bria"),
         fl = document.getElementById("b-bfl");
-  a.textContent = CFG.hasArkKey ? "BYTEPLUS KEY "+CFG.arkKeyHint : "BYTEPLUS KEY MISSING";
+  a.title = CFG.hasArkKey ? "BYTEPLUS key "+CFG.arkKeyHint : "BYTEPLUS key missing";
   a.className = "badge " + (CFG.hasArkKey ? "ok" : "bad");
-  f.textContent = CFG.hasFalKey ? "FAL.AI KEY "+CFG.falKeyHint : "FAL.AI KEY MISSING";
+  f.title = CFG.hasFalKey ? "FAL.AI key "+CFG.falKeyHint : "FAL.AI key missing";
   f.className = "badge " + (CFG.hasFalKey ? "ok" : "bad");
-  kl.textContent = CFG.hasKlingKey ? "KLING KEY "+CFG.klingKeyHint : "KLING KEY MISSING";
+  kl.title = CFG.hasKlingKey ? "KLING key "+CFG.klingKeyHint : "KLING key missing";
   kl.className = "badge " + (CFG.hasKlingKey ? "ok" : "bad");
-  qw.textContent = CFG.hasQwenKey ? "QWEN KEY "+CFG.qwenKeyHint : "QWEN KEY MISSING";
+  qw.title = CFG.hasQwenKey ? "QWEN key "+CFG.qwenKeyHint : "QWEN key missing";
   qw.className = "badge " + (CFG.hasQwenKey ? "ok" : "bad");
-  gm.textContent = CFG.hasGeminiKey ? "GEMINI KEY "+CFG.geminiKeyHint : "GEMINI KEY MISSING";
+  gm.title = CFG.hasGeminiKey ? "GEMINI key "+CFG.geminiKeyHint : "GEMINI key missing";
   gm.className = "badge " + (CFG.hasGeminiKey ? "ok" : "bad");
-  br.textContent = CFG.hasBriaKey ? "BRIA KEY "+CFG.briaKeyHint : "BRIA KEY MISSING";
+  br.title = CFG.hasBriaKey ? "BRIA key "+CFG.briaKeyHint : "BRIA key missing";
   br.className = "badge " + (CFG.hasBriaKey ? "ok" : "bad");
-  fl.textContent = CFG.hasBflKey ? "BFL KEY "+CFG.bflKeyHint : "BFL KEY MISSING";
+  fl.title = CFG.hasBflKey ? "BFL key "+CFG.bflKeyHint : "BFL key missing";
   fl.className = "badge " + (CFG.hasBflKey ? "ok" : "bad");
   if (CFG.configError !== CFG_ERR && (CFG_ERR = CFG.configError)) local("err", CFG_ERR);
   setPromptVars(CFG.variables || {});
   pgBuild(CFG.postgenVideo || [], CFG.postgenImage || [], CFG.maxPostgen || 3);
-  t.textContent = "TUNNEL " + CFG.tunnel.toUpperCase();
+  t.title = "Tunnel " + CFG.tunnel;
   t.className = "badge " + ({up:"ok", starting:"warn", missing:"bad", down:"bad", off:"warn"}[CFG.tunnel] || "");
   pgReconcile(CFG.pgLive);
   // refreshConfig owns each key badge's text and base colour; re-overlay any live job tint
