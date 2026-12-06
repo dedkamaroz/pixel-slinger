@@ -101,9 +101,13 @@ assert(![...FRAME_IN, ...REF_IN].some(n => on.includes(n)), "text mode shows no 
   [ "text-to-video", "frame-to-video", "reference-to-video"].forEach(m =>
     assert(shown(vid, { mode: m }).includes(n), `${n} missing in ${m}`)));
 
-// Vertical by default in all modes; adaptive remains an optional choice with inputs.
+// Adaptive by default with inputs (a literal 9:16 reframed the references and drifted from
+// the prompt); text-to-video has no adaptive, so its def falls back to vertical.
 const ratio = vid.fields.find(f => f[0] === "ratio")[3];
-assert.strictEqual(ratio.def, "9:16");
+assert.strictEqual(ratio.def, "adaptive");
+assert.strictEqual(ratio.by({ mode: "text-to-video" }).def, "9:16");
+["frame-to-video", "reference-to-video"].forEach(m =>
+  assert.strictEqual(ratio.by({ mode: m }).def, undefined, `${m} keeps adaptive`));
 assert(!ratio.optsBy({ mode: "text-to-video" }).includes("adaptive"));
 assert(ratio.optsBy({ mode: "reference-to-video" }).includes("adaptive"));
 assert(!shown(vid, { mode: "reference-to-video" }).includes("duration"));

@@ -1528,7 +1528,10 @@ const WAN_FIELDS = [
   ["reference_video","files","Reference videos",{when:wanRefs,
     hint:"optional - max 5 - mp4/mov, 1-15s each and 15s combined, 240-4096px a side, 100 MB each. "
        + "Output duration follows Video 1 (rounded up to whole seconds, minimum 2s). Input plus output must stay under 30s"}],
-  ["ratio","select","Aspect ratio",{def:"9:16",
+  // adaptive keeps the inputs' exact framing (a 9:16-ish source came back 24:43); a literal
+  // 9:16 reframes the references and followed the prompt noticeably worse. Text-to-video has
+  // nothing to adapt to, so its `by` def of 9:16 wins when the select snaps the value.
+  ["ratio","select","Aspect ratio",{def:"adaptive",
     optsBy: s => s.mode === WAN_T2V ? WAN_RATIOS : ["adaptive", ...WAN_RATIOS],
     by: s => s.mode === WAN_T2V ? {def:"9:16", hint:"free choice - text alone has nothing to adapt to"}
                                 : {hint:"adaptive follows the input's framing - their recommendation for this mode"}}],
