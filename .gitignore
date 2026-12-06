@@ -27,3 +27,6 @@ config_backups/
 unins*.exe
 unins*.dat
 installer/Output/
+# installer build script: kept local, not public
+installer/pixel-slinger.iss
+installer/build.bat

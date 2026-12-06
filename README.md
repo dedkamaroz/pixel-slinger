@@ -159,11 +159,6 @@ after saving), **Stop Pixel Slinger** and **Uninstall**. Running the installer a
 updates an install and keeps your keys. Uninstalling asks whether to delete your results, saved
 prompts, settings and keys; it keeps them unless you say yes.
 
-Building it: install [Inno Setup 6](https://jrsoftware.org/isinfo.php), then
-`"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" installer\pixel-slinger.iss`, which writes
-`installer\Output\PixelSlinger-Setup.exe`. Download URLs and hashes are pinned at the top of the
-script; `/privategit=1` forces the private Git path for testing.
-
 ## Setup (by hand)
 
 **The short version:** download the repo (green **Code** button on GitHub -> **Download ZIP**, then
