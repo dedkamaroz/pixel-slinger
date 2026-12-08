@@ -260,8 +260,24 @@
   }
   /* Save folder / post-gen frames fold to a one-line summary: click the label. */
   .lbl.fold { cursor: pointer; user-select: none; }
-  .lbl.fold::before { content: "▾"; display: inline-block; width: 1.1em; color: var(--muted); }
-  .row.collapsed > .lbl.fold::before { content: "▸"; }
+  /* The fold control is a chip above the label: blue "collapse" when open, a pulsing orange
+     "expand to edit" when folded, because the folded rows cannot be changed until opened. */
+  .lbl.fold::before {
+    content: "▾ collapse"; display: block; width: max-content; margin-bottom: 6px; padding: 2px 9px;
+    font-size: 10.5px; letter-spacing: .16em; color: var(--blue);
+    border: 1px solid rgba(75,156,226,.55); background: rgba(75,156,226,.1);
+    box-shadow: 0 0 8px rgba(75,156,226,.25); transition: box-shadow .2s, background .2s;
+  }
+  .lbl.fold:hover::before { background: rgba(75,156,226,.22); box-shadow: 0 0 14px rgba(75,156,226,.55); }
+  .row.collapsed > .lbl.fold::before {
+    content: "▸ expand to edit"; color: #FFF; border-color: var(--hot);
+    background: rgba(199,84,31,.3); animation: fold-glow 2.4s ease-in-out infinite;
+  }
+  .row.collapsed > .lbl.fold:hover::before { background: rgba(240,115,31,.5); }
+  @keyframes fold-glow { 0%,100% { box-shadow: 0 0 6px rgba(240,115,31,.35); } 50% { box-shadow: 0 0 16px var(--hot); } }
+  @media (prefers-reduced-motion: reduce) { .row.collapsed > .lbl.fold::before { animation: none; box-shadow: 0 0 12px var(--hot); } }
+  .lbl.fold:focus-visible { outline: 1px solid var(--accent); outline-offset: 3px; }
+  .row.collapsed > .fold-sum { cursor: pointer; }
   .row.collapsed > :not(.lbl):not(.fold-sum) { display: none !important; }
   .fold-sum { display: none; }
   .row.collapsed > .lbl small { display: none; }
@@ -1110,13 +1126,15 @@ sfSummary();   // fill the folder line before a restored fold measures against i
   const set = (c, save = true) =>{
     row.classList.toggle("collapsed", c);
     lbl.setAttribute("aria-expanded", String(!c));
+    lbl.title = c ? "folded: click to expand and change these settings" : "click to fold to a one-line summary";
     if (save) try { localStorage.setItem("fold:" + id, c ? "1" : "0"); } catch(e){}
     pgSummary();
   };
   lbl.classList.add("fold");
   lbl.tabIndex = 0; lbl.setAttribute("role", "button");
-  lbl.title = "click to collapse or expand";
   lbl.onclick = ()=> set(!row.classList.contains("collapsed"));
+  // the folded summary is a click target too: it is what the eye lands on
+  row.querySelector(".fold-sum").onclick = ()=>{ if (row.classList.contains("collapsed")) set(false); };
   lbl.onkeydown = ev =>{ if (ev.key === "Enter" || ev.key === " "){ ev.preventDefault(); lbl.onclick(); } };
   set(localStorage.getItem("fold:" + id) === "1", false);
 });
