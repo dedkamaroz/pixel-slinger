@@ -769,10 +769,10 @@ function renderJobsUI(){
 // within a second rather than waiting on the 5s config poll. Idle when nothing is running.
 setInterval(()=>{ if (JOBS.some(j => j.state === "busy")) renderJobsUI(); }, 1000);
 
-function jobStart(svc, statusEl, pg){
+function jobStart(svc, statusEl, pg, kind = CUR_KIND){
   const pb = svcProvider(svc);
   const job = { id:++JOB_SEQ, provider: pb && pb[0], badge: pb && pb[1],
-    model: svcModel(svc), kind: CUR_KIND, state:"busy", statusText:"queued",
+    model: svcModel(svc), kind, state:"busy", statusText:"queued",
     thumbUrl:null, thumbVid:false, forcedDone:false, errAck:false, el:statusEl, t:new Date(),
     // The post-gen picks as they stood at submit. A result can land after the user has moved to
     // a model with a different profile; it must still run the scripts of the model that made it.
@@ -2706,6 +2706,111 @@ function promptBar(svcId, ta, apply, fresh, ctx){
   return bar;
 }
 
+/* ---------- workflows ---------- */
+// workflows.json (tracked in git, so it ships with the app): an image step and a video step,
+// each a model id plus a copy of a saved prompt record (body, neg, params, video). An image
+// tab whose model starts a workflow shows a picker and a checkbox; ticked, each saved image
+// is uploaded and fed to the video step, which runs on that model's own post-gen profile.
+let WORKFLOWS = [];
+const WFSEL = {};                                 // svcId -> {wid, on}, this session only
+async function loadWorkflows(){
+  const r = await fetch("/api/workflows", {headers:{"X-Local-Token":LOCAL_TOKEN}});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  WORKFLOWS = j.workflows;
+}
+const negField = svc => (svc.fields.find(f => f[0] === "negativePrompt" || f[0] === "negative_prompt") || [])[0];
+// A saved prompt record into form state, the way the prompt bar's Load does it.
+function wfLoadPrompt(svc, state, p){
+  state.prompt = p.body;
+  const negKey = negField(svc);
+  if (negKey && "neg" in p) state[negKey] = p.neg || "";
+  pLoadParams(svc, state, p);
+  pLoadVideo(svc, state, p);
+}
+// The video step's form: defaults, then the saved prompt, then the image in the first image
+// input the chosen mode shows (the same pick that names outputs after their input).
+function wfVideoForm(svc, p, image){
+  const state = {};
+  svc.fields.forEach(([n,t,l,o])=>{ if (o.def !== undefined) state[n] = numOrBlank(t, o.def); });
+  wfLoadPrompt(svc, state, p);
+  formSettle(svc, state);
+  // As the tab's renderer does: a saved choice the model no longer offers goes back to its default.
+  svc.fields.forEach(([n,t,l,spec])=>{
+    if (!["select","radio"].includes(t) || !(n in state)) return;
+    const o = Object.assign({}, spec, spec.by ? spec.by(state) : {});
+    const opts = spec.optsBy ? spec.optsBy(state) : o.opts;
+    if (!opts.map(String).includes(String(state[n]))) state[n] = o.num ? Number(o.def) : o.def;
+  });
+  formSettle(svc, state);
+  const f =svc.fields.find(([n,t,l,o]) => ["file","files"].includes(t)
+    && !/mask|video|audio|last|tail|^end/i.test(n + " " + l) && (!o.when || o.when(state)));
+  if (!f) throw new Error(`${svc.title} takes no image in the mode its prompt was saved with`);
+  state[f[0]] = f[1] === "files" ? [image] : image;
+  return state;
+}
+// What the video model's own tab would run: its post-gen profile, else the global video picks.
+function wfVideoPg(id){
+  const keys = new Set((CFG.postgenVideo || []).map(x => x.key));
+  const prof = USERCFG.postgenProfiles[id];
+  const picks = prof ? prof.scripts : [1,2,3].map(i => localStorage.getItem("postvidgen" + i) || "");
+  const chain = prof ? prof.chain : localStorage.getItem("postvidgenchain") === "1";
+  return {true: [picks.filter(k => keys.has(k)), chain], false: [[], false]};
+}
+async function wfRunVideo(wf, url, path){
+  const id = wf.video.svc, svc = SERVICES[id];
+  // Its own status line at the top of the model's results panel: a batch starts several
+  // runs at once, and a shared line would let one run's finish mark the others done.
+  const out = OUTS[id] || (OUTS[id] = document.createElement("div"));
+  const status = Object.assign(document.createElement("div"), {className:"note", textContent:`workflow "${wf.name}"`});
+  status.setAttribute("aria-live", "polite");
+  out.prepend(status);
+  try {
+    if (!svc) throw new Error(`video model ${id} is not in this version of the app`);
+    local("sys", `workflow "${wf.name}": image saved, starting ${svcModel(svc)}`);
+    // Re-uploaded under the saved file's name, so the video is named after the image.
+    const r = await fetch(url.startsWith("data:") ? url : blobUrl(url));
+    if (!r.ok) throw new Error(`image fetch failed (${r.status})`);
+    const blob = await r.blob();
+    const name = (path || "").split(/[\\/]/).pop() || `workflow.${(blob.type.split("/")[1] || "png")}`;
+    const up = await uploadFile(new File([blob], name, {type: blob.type}));
+    if (!up) throw new Error("image upload failed");
+    await queueRun(svc, wfVideoForm(svc, wf.video.prompt, up.url), {
+      send: document.createElement("button"), status, out, video: true, pg: wfVideoPg(id)});
+  } catch(e){
+    status.className = "note bad"; status.textContent = "workflow video step failed";
+    local("err", `workflow "${wf.name}": ${e.message}`);
+  }
+}
+// The picker under an image tab's form. Picking a workflow loads its image prompt and
+// settings into the form; the checkbox arms the video step for the next Queue request.
+function wfRow(id, state, svc){
+  const wfs = WORKFLOWS.filter(w => w.image.svc === id);
+  if (!wfs.length) return;
+  const pick = WFSEL[id] ||= {wid: null, on: false};
+  if (!wfs.some(w => w.id === pick.wid)) Object.assign(pick, {wid: null, on: false});
+  const row = document.createElement("div"); row.className = "actions wf-row";
+  row.innerHTML = `<label class="note">Workflow <select aria-label="Workflow"></select></label>
+    <label class="note"><input type="checkbox"> then run the video step on each saved image</label>`;
+  const sel = row.querySelector("select"), box = row.querySelector("input");
+  sel.innerHTML = `<option value="">- none -</option>` + wfs.map(w =>
+    `<option value="${w.id}">${esc(w.name)} &rarr; ${esc(svcModel(SERVICES[w.video.svc]))}</option>`).join("");
+  sel.value = pick.wid ?? "";
+  box.checked = pick.on; box.disabled = pick.wid == null;
+  sel.onchange = ()=>{
+    const w = sel.value === "" ? null : wfs.find(w => w.id === Number(sel.value));
+    Object.assign(pick, {wid: w ? w.id : null, on: !!w && pick.on});
+    if (w){
+      wfLoadPrompt(svc, state, w.image.prompt);
+      // Keep the prompt bar on the prompt now in the box, so its Update cannot overwrite another one.
+      if (pList(id).some(p => p.id === w.image.prompt.id)) PSEL[id] = w.image.prompt.id;
+    }
+    renderService(id, state);
+  };
+  box.onchange = ()=>{ pick.on = box.checked; };
+  FORM_HOST.appendChild(row);
+}
+
 /* ---------- service form ---------- */
 // Number("") is 0, and on an optional field (bria's seed, its placement pairs) 0 is a
 // real value that means something else - so a blank stays blank the whole way through,
@@ -2717,6 +2822,22 @@ const numOrBlank = (type, v) => type === "number" && v !== "" ? Number(v) : v;
 // blank form. FORMS holds the inputs, OUTS the result cards, STATUS the live status line -
 // all keyed by service id, all reattached on render.
 const FORMS = {}, OUTS = {}, STATUS = {};
+
+// Seed defaults for whatever just became visible, twice: fix_lighting_mode's gate reads
+// enhancement_strength, which only gets its default on the pass before. Then drop hidden
+// fields - v4 with output_resolution left over from v3 is a different request than the
+// form is showing. Returns the visible fields.
+function formSettle(svc, state){
+  const seed = ()=> svc.fields.forEach(([n,t,l,o])=>{
+    if (o.when && !o.when(state)) return;
+    if (state[n] === undefined && o.def !== undefined) state[n] = numOrBlank(t, o.def);
+  });
+  seed(); seed();
+  const shown = svc.fields.filter(([n,t,l,o])=> !o.when || o.when(state));
+  const keep = new Set(shown.map(f=>f[0]));
+  Object.keys(state).forEach(k=>{ if (!keep.has(k)) delete state[k]; });
+  return shown;
+}
 
 function renderService(id, state){
   const svc = SERVICES[id];
@@ -2747,19 +2868,7 @@ function renderService(id, state){
   h.className = "category"; h.textContent = svc.title;
   FORM_HOST.appendChild(h);
 
-  // Seed defaults for whatever just became visible, twice: fix_lighting_mode's gate
-  // reads enhancement_strength, which only gets its default on the pass before.
-  const seed = ()=> svc.fields.forEach(([n,t,l,o])=>{
-    if (o.when && !o.when(state)) return;
-    if (state[n] === undefined && o.def !== undefined) state[n] = numOrBlank(t, o.def);
-  });
-  seed(); seed();
-
-  // A hidden field must not be sent: v4 with output_resolution left over from v3
-  // is a different request than the form is showing.
-  const shown = svc.fields.filter(([n,t,l,o])=> !o.when || o.when(state));
-  const keep = new Set(shown.map(f=>f[0]));
-  Object.keys(state).forEach(k=>{ if (!keep.has(k)) delete state[k]; });
+  const shown = formSettle(svc, state);
 
   const grid = document.createElement("div"); grid.className = "grid";
   shown.forEach(([name, type, label, spec])=>{
@@ -2931,6 +3040,7 @@ function renderService(id, state){
     grid.appendChild(row);
   });
   FORM_HOST.appendChild(grid);
+  if (CUR_KIND === "image") wfRow(id, state, svc);
 
   const acts = document.createElement("div"); acts.className = "actions";
   const send = document.createElement("button"); send.textContent = "Queue request";
@@ -2949,6 +3059,18 @@ function renderService(id, state){
   const out = OUTS[id] || (OUTS[id] = document.createElement("div"));
   FORM_HOST.appendChild(out);
 
+  send.onclick = ()=>{
+    // A ticked workflow on this tab runs its video step once the image is saved.
+    const wf = WFSEL[id]?.on && WORKFLOWS.find(w => w.id === WFSEL[id].wid);
+    return queueRun(svc, state, {send, status, out, video: CUR_KIND === "video", pg: pgSnap(),
+      onSaved: wf ? (url, path) => wfRunVideo(wf, url, path) : undefined});
+  };
+}
+
+// One "Queue request": the tab's button, or a workflow's video step (which has no tab open,
+// so it brings its own status line, results panel and post-gen picks). `state` is copied,
+// never changed. onSaved(url, path) runs once each image result is saved.
+async function queueRun(svc, state, {send, status, out, video, pg, onSaved}){
   const doSubmit = async (run, attempt = 1)=>{
     const form = run.form;
     const body = {};
@@ -2981,7 +3103,7 @@ function renderService(id, state){
     const seeded = svc.geminiImage ? body.generationConfig : body;
     if (attempt > 1 && seeded?.seed != null && seeded.seed !== "" && Number(seeded.seed) >= 0)
       seeded.seed = (Number(seeded.seed) + attempt - 1) % 2147483648;
-    const job = run.job ||= jobStart(svc, status, run.pg);
+    const job = run.job ||= jobStart(svc, status, run.pg, run.video ? "video" : "image");
     const abbr = outAbbr(svc, form), input = inputName(svc, form);
     const finish = (urls, id, onAccept) => finishImageAttempt(urls, id, {
       run, attempt, status, out, abbr, input, job, onAccept,
@@ -3081,36 +3203,34 @@ function renderService(id, state){
     else if (svc.qwen) trackQwen(rid, status, out, abbr, input, job);
     else if (svc.ark) trackArk(svc, rid, status, out, abbr, input, job);
   };
-  send.onclick = async ()=>{
-    const form = structuredClone(state), video = CUR_KIND === "video";
-    // One draw per click, on the copy: a retry repeats the same request, the form keeps Random.
-    svc.fields.forEach(([n,,label,o])=>{
-      if (!o.variable || form[n] !== "Random") return;
-      const pool = o.opts.slice(2);      // past the blank and Random itself
-      form[n] = pool[Math.floor(Math.random() * pool.length)];
-      if (form[n]) local("sys", `random ${label.toLowerCase()}: ${form[n]}`);
-    });
-    const scripts = video ? [] : postGen(false);
-    const gate = scripts.length && (CFG.postgenImage || []).find(x =>
-      x.label.toLowerCase() === "compare_faces" && scripts.includes(x.key));
-    const run = {form, video, pg: pgSnap()};
-    if (gate && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)){
-      const sourceImage = firstImageInput(svc, form);
-      if (sourceImage) Object.assign(run, {sourceImage, scripts, faceGate:gate.key,
-                                           chain:pgChain(false), dir:outDir()});
-      else local("warn", "compare_faces skipped: generation has no source image");
-    }
-    try {
-      // Settled once: a retry repeats this text even if the configuration changes meanwhile.
-      if (svc.promptText) form.prompt = svc.promptText(form);
-      await doSubmit(run);
-    }
-    catch(e){
-      status.className = "note bad"; status.textContent = "generation workflow failed";
-      local("err", e.message); renderJobsUI();
-    }
-    finally { if (run.faceGate || !run.job || status.className === "note bad") send.disabled = false; }
-  };
+  const form = structuredClone(state);
+  // One draw per click, on the copy: a retry repeats the same request, the form keeps Random.
+  svc.fields.forEach(([n,,label,o])=>{
+    if (!o.variable || form[n] !== "Random") return;
+    const pool = o.opts.slice(2);      // past the blank and Random itself
+    form[n] = pool[Math.floor(Math.random() * pool.length)];
+    if (form[n]) local("sys", `random ${label.toLowerCase()}: ${form[n]}`);
+  });
+  const scripts = video ? [] : postGen(false);
+  const gate = scripts.length && (CFG.postgenImage || []).find(x =>
+    x.label.toLowerCase() === "compare_faces" && scripts.includes(x.key));
+  const run = {form, video, pg, onSaved};
+  if (gate && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)){
+    const sourceImage = firstImageInput(svc, form);
+    if (sourceImage) Object.assign(run, {sourceImage, scripts, faceGate:gate.key,
+                                         chain:pgChain(false), dir:outDir()});
+    else local("warn", "compare_faces skipped: generation has no source image");
+  }
+  try {
+    // Settled once: a retry repeats this text even if the configuration changes meanwhile.
+    if (svc.promptText) form.prompt = svc.promptText(form);
+    await doSubmit(run);
+  }
+  catch(e){
+    status.className = "note bad"; status.textContent = "generation workflow failed";
+    local("err", e.message); renderJobsUI();
+  }
+  finally { if (run.faceGate || !run.job || status.className === "note bad") send.disabled = false; }
 }
 
 /* ---------- output naming ---------- */
@@ -3434,7 +3554,7 @@ async function finishImageAttempt(urls, id, { run, attempt, status, out, abbr, i
   onAccept?.();
   for (const [i, u] of urls.entries()){
     const url = !paths && store ? await store(u) : u;
-    showResult(out, url, id, abbr, input, {job, savedPath:paths?.[i]});
+    showResult(out, url, id, abbr, input, {job, savedPath:paths?.[i], onSaved:run.onSaved});
   }
   status.textContent = `${id} :: DONE (${urls.length})`;
 }
@@ -3511,24 +3631,27 @@ function showResult(el, url, id, abbr, input, opts={}){
   meta.append(idb, document.createTextNode(" " + (url.startsWith("data:") ? "(inline image)" : url)));
   c.appendChild(meta);
   const b = document.createElement("button"); b.className="ghost"; b.style.margin="0 9px 9px";
+  // Once per result: a later re-save from the button does not start a second workflow step.
+  const saved = path =>{ const f = opts.onSaved; opts.onSaved = null; f?.(url, path); };
   const save = async ()=>{
     b.disabled = true; b.textContent = "Saving...";
     const [scripts, chain] = opts.job?.pg?.[isVid] || [postGen(isVid), pgChain(isVid)];
     if (srcDir && !scripts.length){
-      try { b.title = await srcSave(url, abbr, isVid, input); b.textContent = "Saved"; }
+      try { b.title = await srcSave(url, abbr, isVid, input); b.textContent = "Saved"; saved(b.title); }
       catch(e){ b.textContent = "Retry save"; local("err", "save failed: " + e.message); }
       b.disabled = false;
       return;
     }
     const r = await post("/api/save", { url, dir: outDir(), abbr, input, scripts, chain });
     b.disabled = false;
-    if (r.path){ b.textContent = "Saved"; b.title = r.path; pgTrack(opts.job, r.pg); }
+    if (r.path){ b.textContent = "Saved"; b.title = r.path; pgTrack(opts.job, r.pg); saved(r.path); }
     else { b.textContent = "Retry save"; local("err", "save failed: " + (r.error||"?")); }
   };
   c.appendChild(b);
   el.prepend(c);
   if (opts.savedPath){
     b.textContent = "Saved"; b.title = opts.savedPath; b.disabled = true;
+    saved(opts.savedPath);
     return;
   }
   b.onclick = save;
@@ -3626,6 +3749,95 @@ async function renderConfig(){
     } catch(e){ status.className = "note bad"; status.textContent = "not saved: " + e.message; }
     btn.disabled = false;
   };
+  const wfBox = document.createElement("div");
+  pane.appendChild(wfBox);
+  renderWorkflowsCfg(wfBox);
+}
+
+// Every model of a nav group kind ("IMAGE" / "VIDEO"), publisher pages expanded.
+const wfModels = kind => GROUPS.filter(g => g.label.includes(kind)).flatMap(g => g.items.flatMap(([id, label]) =>
+  PUBLISHERS[id] ? PUBLISHERS[id].models : [[id, label]])).filter(([id]) => SERVICES[id]);
+
+// The workflow list, edited as a draft and saved as a whole to workflows.json. A step keeps a
+// copy of its prompt; on save, a prompt still in this model's library is copied afresh (so
+// edits made there are picked up), one that is not (deleted, or from another machine) is kept.
+async function renderWorkflowsCfg(host){
+  const list = structuredClone(WORKFLOWS);
+  const MODELS = {image: wfModels("IMAGE"), video: wfModels("VIDEO")};
+  host.innerHTML = `<div class="category" style="margin-top:22px">Workflows</div>
+    <p class="note">Generate an image, then a video from it. The image prompt loads when the workflow is picked on its
+      model's tab; tick "then run the video step" there and the video starts once the image is saved, with the video
+      model's own post-gen profile. Saved to workflows.json, which is pushed to GitHub with the app.</p>
+    <div class="wf-list"></div>
+    <div class="actions"><button type="button" class="ghost wf-add">Add workflow</button>
+      <button type="button" class="wf-save">Save workflows</button><span class="note" aria-live="polite"></span></div>`;
+  const listEl = host.querySelector(".wf-list"), status = host.querySelector(".actions .note");
+  const copy = (svc, pid) => { const p = pList(svc).find(p => p.id === pid); return p && structuredClone(p); };
+  const step = (svc) => ({svc, prompt: pFirst(svc) && structuredClone(pFirst(svc))});
+  const row = (label, el) => {
+    const r = document.createElement("div"); r.className = "row";
+    r.innerHTML = `<div class="lbl">${label}</div>`;
+    const c = document.createElement("div"); c.appendChild(el); r.appendChild(c);
+    el.setAttribute("aria-label", label);
+    return r;
+  };
+  const select = (opts, value, onchange) => {
+    const s = document.createElement("select");
+    opts.forEach(([v, t]) => { const o = document.createElement("option"); o.value = v; o.textContent = t; s.appendChild(o); });
+    s.value = value; s.onchange = () => onchange(s.value);
+    return s;
+  };
+  const draw = () => {
+    listEl.innerHTML = list.length ? "" : `<p class="note">No workflows yet.</p>`;
+    list.forEach((w, i) => {
+      const grid = document.createElement("div"); grid.className = "grid wf-card";
+      const name = document.createElement("input"); name.type = "text"; name.value = w.name;
+      name.oninput = () => w.name = name.value;
+      grid.appendChild(row("Name", name));
+      ["image", "video"].forEach(kind => {
+        const s = w[kind];
+        const models = MODELS[kind].some(([id]) => id === s.svc) ? MODELS[kind] : [[s.svc, s.svc + " (not in this version)"], ...MODELS[kind]];
+        grid.appendChild(row(kind === "image" ? "Image model" : "Video model",
+          select(models, s.svc, v => { w[kind] = step(v); draw(); })));
+        const prompts = pList(s.svc).map(p => [p.id, p.title]);
+        if (s.prompt && !prompts.some(([id]) => id === s.prompt.id)) prompts.unshift([s.prompt.id, s.prompt.title + " (saved copy)"]);
+        if (!prompts.length) prompts.push(["", "- no saved prompts for this model -"]);
+        grid.appendChild(row(kind === "image" ? "Image prompt" : "Video prompt",
+          select(prompts, s.prompt ? s.prompt.id : "", v => { s.prompt = copy(s.svc, Number(v)) || s.prompt; })));
+      });
+      const del = document.createElement("button"); del.type = "button"; del.className = "ghost"; del.textContent = "Remove workflow";
+      del.onclick = () => { list.splice(i, 1); draw(); };
+      grid.appendChild(row("", del));
+      listEl.appendChild(grid);
+    });
+  };
+  host.querySelector(".wf-add").onclick = () => {
+    let id = Date.now();
+    while (list.some(w => w.id === id)) id++;
+    list.push({id, name: `Workflow ${list.length + 1}`, image: step(MODELS.image[0][0]), video: step(MODELS.video[0][0])});
+    draw();
+  };
+  const save = host.querySelector(".wf-save");
+  save.onclick = async () => {
+    status.className = "note";
+    for (const w of list){
+      w.name = w.name.trim();
+      for (const kind of ["image", "video"]) w[kind].prompt = (w[kind].prompt && copy(w[kind].svc, w[kind].prompt.id)) || w[kind].prompt;
+      const bad = !w.name ? "every workflow needs a name"
+        : ["image", "video"].find(k => !w[k].prompt) && `"${w.name}": pick a saved prompt for both steps (save one on the model's tab first)`;
+      if (bad){ status.className = "note bad"; status.textContent = bad; return; }
+    }
+    save.disabled = true; status.textContent = "saving...";
+    try {
+      const r = await post("/api/workflows", {workflows: list});
+      if (r.error) throw new Error(r.error);
+      WORKFLOWS = r.workflows;
+      status.textContent = `saved ${list.length} workflow(s) to workflows.json`;
+      draw();
+    } catch(e){ status.className = "note bad"; status.textContent = "not saved: " + e.message; }
+    save.disabled = false;
+  };
+  draw();
 }
 
 // A finished result at full size. Click anywhere to dismiss.
@@ -3647,6 +3859,8 @@ function lightbox(url, isVid){
   }
   try { await loadUserConfig(); }
   catch(e){ local("err", "user_config.json did not load: " + e.message + " - saved prompts and post-gen profiles are unavailable"); }
+  try { await loadWorkflows(); }
+  catch(e){ local("err", "workflows.json did not load: " + e.message + " - workflows are unavailable"); }
   try { await refreshConfig(); }       // the variable drop-downs are filled from it
   catch(e){ local("err", "configuration did not load: " + e.message); }
   render(GROUPS[0].items[0][0]);

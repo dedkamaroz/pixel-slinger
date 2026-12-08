@@ -210,13 +210,13 @@ console.log("ok - optional video presets, modes, plural fields and legacy prompt
 
   const page=html.replace(/\r\n/g,"\n");
   new Function(page.match(/<script>([\s\S]*?)<\/script>/)[1]);
-  const handler=page.slice(page.indexOf("  const doSubmit = async"),page.indexOf("\n}\n\n/* ---------- output naming"));
+  const handler=page.slice(page.indexOf("async function queueRun("),page.indexOf("/* ---------- output naming"));
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
   const run=new AsyncFunction("svc","state","send","status","out","local","callApi","KLING",
     "pVideoFields","pPrepareVideos",`const CUR_KIND = "video";
     const jobStart = ()=> ({}), outAbbr = ()=> "", inputName = ()=> "", renderJobsUI = ()=> {}, pgSnap = ()=> ({});
     ${handler}
-    await send.onclick();`);
+    await queueRun(svc, state, {send, status, out, video: CUR_KIND === "video", pg: pgSnap()});`);
   const queued=[];
   const api=async(url,body)=>{queued.push({url,body});return {ok:false,status:400};};
   await new Promise(r => setImmediate(r));   // let the prompt-bar writes drain first

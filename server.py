@@ -878,6 +878,38 @@ def migrate_browser_prompts(origin, items, path=None, backups=None):
     return {"prompts": len(incoming), "unparsed": unparsed, "backup": str(backup)}
 
 
+# --- workflows.json: image -> video chains -------------------------------------------
+# Tracked in git (unlike user_config.json), so saved workflows ship with every push and
+# every install. Each step keeps its own copy of the prompt record it was built from.
+WORKFLOWS = ROOT / "workflows.json"
+
+
+def check_workflows(data):
+    """The workflow list, validated. Raises ValueError on anything malformed."""
+    wfs = data.get("workflows") if isinstance(data, dict) else None
+    if not isinstance(wfs, list):
+        raise ValueError("expected a 'workflows' list")
+    for w in wfs:
+        if not (isinstance(w, dict) and _valid_id(w.get("id"))
+                and isinstance(w.get("name"), str) and w["name"].strip()):
+            raise ValueError("every workflow needs an integer id and a name")
+        for step in ("image", "video"):
+            s = w.get(step)
+            if not (isinstance(s, dict) and isinstance(s.get("svc"), str) and s["svc"]
+                    and _valid_prompt(s.get("prompt"))):
+                raise ValueError(f"workflow '{w['name']}': {step} step needs a model and a saved prompt")
+    if len({w["id"] for w in wfs}) != len(wfs):
+        raise ValueError("workflow ids must be unique")
+    return {"workflows": wfs}
+
+
+def read_workflows(path=None):
+    path = path or WORKFLOWS
+    with _cfg_lock:
+        return check_workflows(json.loads(path.read_text(encoding="utf-8"))) if path.exists() \
+            else {"workflows": []}
+
+
 # --- config.json: prompt variables and post-gen scripts ---------------------------
 # Machine-local and gitignored; edited on the page's Configuration tab. ensure_config()
 # creates it on the first run, taking over the POSTVIDGEN_n / POSTIMGGEN_n lines that used
@@ -1109,6 +1141,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/settings":
             return self._settings()
 
+        if path == "/api/workflows":
+            return self._workflows()
+
         if path == "/events":
             return self._sse()
 
@@ -1232,6 +1267,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(500 if isinstance(e, OSError) else 400, {"error": str(e)})
         if path == "/api/settings":
             return self._settings(data)
+        if path == "/api/workflows":
+            return self._workflows(data)
         if path == "/api/call":
             return self._call(data)
         if path == "/api/save":
@@ -1303,6 +1340,20 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, dict(cfg, maxScripts=MAX_SCRIPTS))
         except (OSError, ValueError) as e:
             return self._json(500 if isinstance(e, OSError) else 400, {"error": f"{CONFIG.name}: {e}"})
+
+    def _workflows(self, data=None):
+        """Read workflows.json, or replace it with data (the whole list, validated)."""
+        if not self._authed():
+            return self._json(403, {"error": "reload the page for a current session token"})
+        try:
+            with _cfg_lock:
+                wfs = read_workflows()          # raises on a corrupt file: never overwrite one
+                if data is not None:
+                    wfs = check_workflows(data)
+                    write_user_config(wfs, WORKFLOWS)
+            return self._json(200, wfs)
+        except (OSError, ValueError) as e:
+            return self._json(500 if isinstance(e, OSError) else 400, {"error": f"{WORKFLOWS.name}: {e}"})
 
     def _local_request(self):
         """The local page, as opposed to something that came in over the tunnel. A tunnelled

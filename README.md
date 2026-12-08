@@ -409,6 +409,32 @@ request is retried, up to **five generations total**. A pinned seed advances on 
 The console reports exhaustion; a script error or missing verdict stops immediately rather
 than spending more generation requests. Retries are new provider requests and may be billed.
 
+### Workflows (image, then video)
+
+A workflow chains two saved prompts: an image model's, then a video model's. Set them up at the
+bottom of the **Configuration** tab: **Add workflow**, give it a name, pick the image model and one
+of its saved prompts, then the video model and one of its saved prompts, and **Save workflows**.
+A step keeps its own copy of the prompt: the text, the negative prompt, the settings and any saved
+reference video. Each save copies the prompt afresh from the model's library, so edits made there
+are picked up. A prompt that is no longer in the library (deleted, or saved on another machine)
+shows as **(saved copy)** and is kept as it is.
+
+On the image model's tab, a **Workflow** drop-down appears under the form. Picking a workflow loads
+its image prompt and settings, the same as **Load** in the prompt bar. Tick **then run the video
+step** and queue the request as usual. When each image result is saved (after compare_faces, if
+that is on), the image is uploaded again under its saved name and the video model runs on it. It
+uses the video prompt's settings, and the image goes into the first image input that mode offers.
+For example, Wan reference-to-video takes it as Image 1 beside the saved reference video, and
+frame-to-video takes it as the first frame. The video saves with the video model's own post-gen
+profile, or the global video picks if it has none, and its status and result appear on that
+model's tab. A video prompt saved in text-to-video mode cannot take the image, so the console says so.
+
+Workflows live in `workflows.json`, which git tracks. Commit and push it to share workflows, and
+the installer and `start.bat`'s update bring them to every install. A copy whose `workflows.json`
+was edited locally keeps its edits, but `git pull` cannot update the file there until those edits
+are committed or reverted. Reference videos are not in git, so a workflow that names one needs the
+same file in that machine's `video_reference/`.
+
 ### Running several jobs at once
 
 Each provider's key badge in the header shows its jobs: **orange** pulse while a generation runs,
@@ -697,4 +723,5 @@ node   test_kling.js           node   test_byteplus.js        node   test_fal_fi
 node   test_naming.js          node   test_prompt_store.js    node   test_qwen.js
 node   test_gemini_images.js   node   test_gemini_video.js    node   test_prompt_variables.js
 node   test_job_status.js      python test_user_config.py     python test_config.py
+node   test_workflows.js
 ```

@@ -31,3 +31,4 @@ installer/Output/
 installer/pixel-slinger.iss
 installer/build.bat
 installer/images/
+workflows.json.*

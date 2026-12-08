@@ -107,8 +107,29 @@ def check_ops():
         raise AssertionError(f"accepted {bad}")
 
 
+def check_workflows():
+    step = lambda svc: {"svc": svc, "prompt": {"id": 1, "title": "t", "body": "b", "params": {"mode": "x"}}}
+    good = {"workflows": [{"id": 5, "name": "w", "image": step("sd55pro"), "video": step("happywanprime")}]}
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "workflows.json"
+        assert server.read_workflows(path) == {"workflows": []}, "no file reads as an empty list"
+        server.write_user_config(server.check_workflows(good), path)
+        assert server.read_workflows(path) == good
+    w = good["workflows"][0]
+    for bad in ({}, {"workflows": {}}, {"workflows": [dict(w, name=" ")]},
+                {"workflows": [dict(w, id="5")]}, {"workflows": [w, w]},
+                {"workflows": [dict(w, video={"svc": "k30"})]},
+                {"workflows": [dict(w, image={"svc": "", "prompt": step("x")["prompt"]})]}):
+        try:
+            server.check_workflows(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"accepted {bad}")
+
+
 if __name__ == "__main__":
     check_migration()
     check_corrupt_file_never_overwritten()
     check_ops()
+    check_workflows()
     print("ok - user config: lossless migration with backups, corrupt file untouched, op validation")

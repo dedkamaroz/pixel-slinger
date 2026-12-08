@@ -57,13 +57,13 @@ assert.deepStrictEqual(imageResults({candidates:[{content:{parts:[{inlineData:{m
 (async()=>{
   const AsyncFunction = Object.getPrototypeOf(async function(){}).constructor;
   // Exercise the actual send handler, not a reimplementation of dispatch.
-  const handler = html.slice(html.indexOf("  const doSubmit = async"),html.indexOf("\n}\n\n/* ---------- output naming"));
+  const handler = html.slice(html.indexOf("async function queueRun("),html.indexOf("/* ---------- output naming"));
   const flow = html.slice(html.indexOf("const FACE_TRIES"),html.indexOf("/* ---------- Seedream 5.5 outlier guard"));
   const run = new AsyncFunction("svc","state","send","status","out","local","callApi","GEMINI",
     "outAbbr","inputName","showResult","storeGeminiImage","showGeminiImageInfo","pVideoFields","pPrepareVideos",
     "CFG","postGen","pgChain","outDir","location","CUR_KIND","jobStart","renderJobsUI","post","setTimeout",
     "const pgSnap = ()=> ({});\n" + html.slice(html.indexOf("async function trackFal("),html.indexOf("/* ---------- bria polling"))
-    + flow + handler + "\nawait send.onclick();");
+    + flow + handler + "\nawait queueRun(svc, state, {send, status, out, video: CUR_KIND === \"video\", pg: pgSnap()});");
   const gemini = "https://generativelanguage.googleapis.com/v1beta", location = {hostname:"localhost"};
   const noOp = ()=>{}, image = "http://localhost/files/ref.png";
   for (const [id, model] of models) {
