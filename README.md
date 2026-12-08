@@ -62,7 +62,7 @@ family + version + variant; a model reached through fal.ai as well as its own AP
 | Seedream 5 Pro Edit (fal) | `sd5pe` | Kling 2.6 Pro / 2.5 Turbo (fal) | `k26-fal` `k25t-fal` |
 | FLUX 3 Edit / FLUX 2 Pro Outpaint (fal) | `fx3e` `fx2po` | Seedance 2.5 / 2.0 / 2.0 fast / 2.0 mini (BytePlus) | `se25` `se20` `se20f` `se20m` |
 | Bria FIBO Expand 1.5 (fal) | `fibo15x` | Seedance 1.5 Pro (fal) | `sd15` |
-| FLUX.1 Kontext pro / Expand pro (bfl) | `fx1kp` `fx1xp` | Wan3.0 / Prime | `wan30` `wan30p` |
+| FLUX.1 Kontext pro / Expand pro (bfl) | `fx1kp` `fx1xp` | Wan3.0 / Prime / HappyWan Prime | `wan30` `wan30p` `hwanp` |
 | Bria Relight / Enhance / Increase Resolution / Vehicle Reflections / Harmonize | `brlt` `benh` `bures` `bvrfl` `bvhrm` | Gemini Omni Flash 1.2 / 1.1 | `omni12` `omni11` |
 
 `node test_naming.js` checks every reachable code is unique and that multi-image models are

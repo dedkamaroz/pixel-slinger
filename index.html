@@ -1554,6 +1554,29 @@ const wanVideos = {
   wan30prime: wanVideo("wan3.0-video-prime", {title:"Wan3.0-Video-Prime - same inputs, faster, double the price", abbr:"wan30p"}),
 };
 
+// HappyWan (docs.qwencloud.com, happywan-video/create-task, read 08/12/2026): same route,
+// envelope and media types as Wan3.0, so the Wan form and shaper are reused. Differences:
+// no seed or prompt_extend on the wire, durations up to 45s, and the task kind is an
+// explicit reference_task_type (auto = text or frames, reference = refs) instead of inferred.
+const HAPPYWAN_PARAMS = ["resolution","ratio","duration","audio","watermark","reference_task_type"];
+const happyWanShape = b => {
+  b.audio = false; b.watermark = false;
+  b.reference_task_type = wanRefs(b) ? "reference" : "auto";
+  const wan = Object.assign({}, b); wanShape(wan);   // media building stays in one place
+  qwenShape(HAPPYWAN_PARAMS, () => wan.input)(b);
+};
+const HAPPYWAN_FIELDS = WAN_FIELDS.filter(f => f[0] !== "seed").map(f =>
+  f[0] === "duration" ? ["duration","number","Duration (s)",{...f[3], def:15, max:45,
+    hint:"2-45, or -1 to let the model pick the length (smart duration)"}]
+  : f[0] === "reference_video" ? ["reference_video","files","Reference videos",{...f[3],
+    hint:"optional - mp4/mov. Output duration follows Video 1 (rounded up to whole seconds, minimum 2s)"}]
+  : f);
+wanVideos.happywanprime = {
+  title: "HappyWan-Prime - text / frame / reference to video, fast - happywan-prime",
+  qwen: "/services/aigc/video-generation/video-synthesis", model: "happywan-prime", abbr: "hwanp",
+  shape: happyWanShape, prep: wanPrep, fields: HAPPYWAN_FIELDS,
+};
+
 // Every Qwen-Image model shares one endpoint and envelope; only the reference cap differs, and
 // negative_prompt exists on the 3.0 series alone (per the API reference). Prompt rewrite
 // (their default is on) and the watermark are pinned off, with no control on the form.
@@ -2230,8 +2253,9 @@ const PUBLISHERS = {
             ["qwenimg21turbo","Qwen-Image-2.1-Turbo"]] },
   pubQwenVideo: {
     brand:"qwen", name:"QWEN", tail:"CLOUD",
-    sub:"Wan-Video &middot; dashscope-intl.aliyuncs.com", defaultModel:"wan30prime",
-    models:[["wan30prime","Wan3.0-Video-Prime (fast)"], ["wan30","Wan3.0-Video"]] },
+    sub:"Wan-Video &middot; dashscope-intl.aliyuncs.com", defaultModel:"happywanprime",
+    models:[["happywanprime","HappyWan-Prime (fast)"], ["wan30prime","Wan3.0-Video-Prime (fast)"],
+            ["wan30","Wan3.0-Video"]] },
   pubGoogleImage: {
     brand:"google", name:"GOOGLE", tail:"GEMINI IMAGES",
     sub:"Nano Banana image generation &amp; editing &middot; generativelanguage.googleapis.com",

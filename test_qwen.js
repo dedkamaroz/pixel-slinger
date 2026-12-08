@@ -144,29 +144,51 @@ assert.deepStrictEqual(b, { input: {}, parameters: { audio: false, prompt_extend
 const opt = (svc, n) => svc.fields.find(f => f[0] === n)[3].opts;
 assert.deepStrictEqual(opt(vid, "resolution"), ["480P", "720P", "1080P"]);
 
+// --- HappyWan Prime: Wan's form and media, its own task type, no seed / prompt_extend ---
+const hw = SERVICES.happywanprime;
+assert.strictEqual(hw.qwen, vid.qwen);
+assert.strictEqual(hw.model, "happywan-prime");
+assert.strictEqual(abbrs.filter(a => a === "hwanp").length, 1, "hwanp abbr must be unique");
+assert.deepStrictEqual(hw.fields.map(f => f[0]), vid.fields.map(f => f[0]).filter(n => n !== "seed"));
+["mode", "ratio", "resolution"].forEach(n => assert.strictEqual(hw.fields.find(f => f[0] === n)[3].def,
+  vid.fields.find(f => f[0] === n)[3].def, `${n} default matches Wan`));
+assert.strictEqual(hw.fields.find(f => f[0] === "duration")[3].max, 45);
+assert.strictEqual(hw.fields.find(f => f[0] === "duration")[3].def, 15);
+b = shape(hw, { mode: "reference-to-video", prompt: "p", reference_image: ["https://x/1.jpg"],
+                reference_video: ["https://x/v.mp4"], ratio: "adaptive",
+                resolution: "1080P", duration: 8, seed: 3, prompt_extend: true, audio: true });
+assert.deepStrictEqual(b, {
+  input: { prompt: "p", media: [{ type: "reference_image", url: "https://x/1.jpg" },
+                                { type: "reference_video", url: "https://x/v.mp4" }] },
+  parameters: { resolution: "1080P", ratio: "adaptive", duration: 8, audio: false, watermark: false,
+                reference_task_type: "reference" },
+});
+assert.strictEqual(shape(hw, { mode: "frame-to-video", first_frame: "https://x/f.jpg" }).parameters.reference_task_type, "auto");
+assert.strictEqual(shape(hw, { mode: "text-to-video", prompt: "p" }).parameters.reference_task_type, "auto");
+
 // --- nav -----------------------------------------------------------------------
 // One publisher, two pages, each in the group whose post-gen row it needs.
 assert.deepStrictEqual(PUBLISHERS.pubQwenImage.models.map(m => m[0]), ["qwenimg30pro", "qwenimg21pro", "qwenimg21turbo"]);
-assert.deepStrictEqual(PUBLISHERS.pubQwenVideo.models.map(m => m[0]), ["wan30prime", "wan30"]);
-assert.strictEqual(PUBLISHERS.pubQwenVideo.models[0][0], "wan30prime", "fast model opens by default");
+assert.deepStrictEqual(PUBLISHERS.pubQwenVideo.models.map(m => m[0]), ["happywanprime", "wan30prime", "wan30"]);
+assert.strictEqual(PUBLISHERS.pubQwenVideo.models[0][0], "happywanprime", "HappyWan Prime opens by default");
 const group = id => GROUPS.find(g => g.items.some(([n]) => n === id)).label;
 assert.strictEqual(group("pubQwenImage"), "IMAGE EDITORS");
 assert.strictEqual(group("pubQwenVideo"), "VIDEO GENERATORS");
 // Both pages open on the default, and both prompts get the library (a plain textarea).
 [img, vid, prime].forEach(s => assert.strictEqual(s.fields.find(f => f[0] === "prompt")[1], "textarea"));
 
-// Existing users also open on Prime, while the standard option still works on selection.
+// Existing users also open on HappyWan Prime, while the others still work on selection.
 const renderPublisher = new Function("PUBLISHERS", "localStorage", "document", "pane", "esc", "renderService",
   "let FORM_HOST;\n" + html.slice(html.indexOf("function renderPublisher(pid){"), html.indexOf("function render(id){")) + "\nreturn renderPublisher;");
-for (const saved of [null, "wan30", "wan30prime", "retired"]){
+for (const saved of [null, "wan30", "wan30prime", "happywanprime", "retired"]){
   const elements = [], opened = [], store = { "pubModel:pubQwenVideo": saved };
   renderPublisher(PUBLISHERS, { getItem:k=>store[k], setItem:(k,v)=>{store[k]=v;} },
     { createElement:tag=>{const e={tag,append(){},appendChild(){}}; elements.push(e); return e;} },
     {appendChild(){}}, s=>s, id=>opened.push(id))("pubQwenVideo");
-  assert.deepStrictEqual(opened, ["wan30prime"]);
+  assert.deepStrictEqual(opened, ["happywanprime"]);
   const picker=elements.find(e=>e.tag === "select");
   picker.value="wan30"; picker.onchange();
-  assert.deepStrictEqual(opened, ["wan30prime", "wan30"]);
+  assert.deepStrictEqual(opened, ["happywanprime", "wan30"]);
 }
 
 // Exercise metadata success, failure, cleanup and timeouts without provider requests.
