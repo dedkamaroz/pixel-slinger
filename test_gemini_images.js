@@ -62,7 +62,9 @@ assert.deepStrictEqual(imageResults({candidates:[{content:{parts:[{inlineData:{m
   const run = new AsyncFunction("svc","state","send","status","out","local","callApi","GEMINI",
     "outAbbr","inputName","showResult","storeGeminiImage","showGeminiImageInfo","pVideoFields","pPrepareVideos",
     "CFG","postGen","pgChain","outDir","location","CUR_KIND","jobStart","renderJobsUI","post","setTimeout",
-    "const pgSnap = ()=> ({});\n" + html.slice(html.indexOf("async function trackFal("),html.indexOf("/* ---------- bria polling"))
+    "pgImgEl",
+    "pgImgEl = pgImgEl || {querySelector:()=>null, style:{}};   // AI loop checkbox stays off\n"
+    + "const pgSnap = ()=> ({});\n" + html.slice(html.indexOf("async function trackFal("),html.indexOf("/* ---------- bria polling"))
     + flow + handler + "\nawait queueRun(svc, state, {send, status, out, video: CUR_KIND === \"video\", pg: pgSnap()});");
   const gemini = "https://generativelanguage.googleapis.com/v1beta", location = {hostname:"localhost"};
   const noOp = ()=>{}, image = "http://localhost/files/ref.png";

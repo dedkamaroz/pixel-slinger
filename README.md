@@ -418,6 +418,45 @@ request is retried, up to **five generations total**. A pinned seed advances on 
 The console reports exhaustion; a script error or missing verdict stops immediately rather
 than spending more generation requests. Retries are new provider requests and may be billed.
 
+#### AI detector loop (Resemble.ai + Hivedetect)
+
+Next to the image post-gen row's **chain** box there is an **AI check loop** box (image
+generators only). Ticked, every generated image is scored by both **Resemble.ai** (image
+score) and **Hivedetect** (AI-generated and deepfake heads), and only an image at or below
+all three thresholds reaches the save folder:
+
+- Each generation - with the face-likeness gate running first, as above - is staged under
+  `outputs/.ai-loop/`, never in the save folder. Nothing is written there until the loop
+  finishes.
+- With **chain** ticked, the scripts form a true chain - each one runs on what the one
+  before it wrote, even when that output failed the detectors (cumulative cleanup, e.g. a
+  renoise pass applied after an upscale), and the first passing output cancels the scripts
+  after it. A script that exits non-zero stops the chain, as it does outside the loop. With
+  **chain** unticked, every script processes the generated image itself, all of them run,
+  and the best passer is kept.
+- If nothing passed, the generation is resubmitted (a pinned seed advances), up to **five
+  generations**. If none of them pass, the closest image - the one with the most margin
+  under the thresholds - is kept, with a console warning; its staging folder stays alive
+  across the retries for exactly that. Every other candidate is deleted with its staging
+  folder.
+- Thresholds and the repo folder live on the **Configuration** tab under **AI detector
+  loop**, one per score, 0-1, default 0.5. They are read at click time; a run in flight
+  keeps its own.
+- **AI detector repo folder** names this machine's ai-gen_detection checkout (for
+  example `D:\Tools\ai-gen_detection`); its `.env` holds the `RESEMBLE_API_KEY` and
+  `THEHIVE_SEC_API_KEY` detector keys, and they never reach the browser. Left blank,
+  the whole feature hides: no loop checkbox, no thresholds. A folder that is typed in
+  but wrong - it does not exist, has no `.env`, or the keys are missing - is reported in
+  the console and **stops the task** before any provider request is spent.
+- Every check is one line in both consoles, naming the image and the producing script by
+  filename only: `AI check gen_001.png [renoise.bat]: Resemble 0.208 (AUTHENTIC),
+  Hive AI-gen 0.34, deepfake 0.01 - pass`.
+- Each checked image costs one Resemble.ai detection and one Hivedetect request (Hive
+  allows 100 requests a day). A full five-generation loop with three scripts can spend
+  around twenty of each.
+- With the post-gen frame folded, a green **AI loop on** chip in the summary line shows
+  the loop is armed; muted **AI loop off** when it is not.
+
 ### Workflows (two-step model chains)
 
 A workflow chains two saved prompts across models: **Image -> Video**, **Image -> Image**, or
@@ -737,5 +776,6 @@ node   test_kling.js           node   test_byteplus.js        node   test_fal_fi
 node   test_naming.js          node   test_prompt_store.js    node   test_qwen.js
 node   test_gemini_images.js   node   test_gemini_video.js    node   test_prompt_variables.js
 node   test_job_status.js      python test_user_config.py     python test_config.py
-node   test_workflows.js
+node   test_workflows.js       python test_ai_loop.py
+node   test_ai_loop_client.js
 ```

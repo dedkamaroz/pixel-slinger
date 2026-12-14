@@ -55,6 +55,8 @@ def check_fresh_install():
             "variables": server.DEFAULT_VARIABLES,
             "scripts": {},
             "chainKeep": server.DEFAULT_CHAIN_KEEP,
+            "aiCheck": server.DEFAULT_AI_CHECK,
+            "aiPath": "",
         }
 
 
@@ -67,6 +69,14 @@ def check_validation():
     ok3 = server.check_config({"variables": {}, "scripts": {},
                                "chainKeep": {"video": "last", "image": "all"}})
     assert ok3["chainKeep"] == {"video": "last", "image": "all"}
+    ok4 = server.check_config({"variables": {}, "scripts": {},
+                               "aiCheck": {"resemble": 0.2, "hiveAi": 0.9, "hiveDf": 0}})
+    assert ok4["aiCheck"] == {"resemble": 0.2, "hiveAi": 0.9, "hiveDf": 0.0}
+    # An older config.json without aiCheck reads cleanly with defaults.
+    assert server.check_config({"variables": {}, "scripts": {}})["aiCheck"] == server.DEFAULT_AI_CHECK
+    # The repo folder is stored as typed (minus surrounding blanks); existence is checked
+    # at use time, not here, so a typo can be saved and then reported humanely.
+    assert server.check_config({"variables": {}, "scripts": {}, "aiPath": "  D:\\Tools\\ai-gen_detection "})["aiPath"] == r"D:\Tools\ai-gen_detection"
     for bad in ([], {"variables": {}},
                 {"variables": {"location": "pier"}, "scripts": {}},
                 {"variables": {"location": ["random"]}, "scripts": {}},
@@ -76,7 +86,12 @@ def check_validation():
                 {"variables": {}, "scripts": {}, "chainKeep": "last"},
                 {"variables": {}, "scripts": {}, "chainKeep": {"audio": "last"}},
                 {"variables": {}, "scripts": {}, "chainKeep": {"video": "first"}},
-                {"variables": {}, "scripts": {}, "chainKeep": {"image": True}}):
+                {"variables": {}, "scripts": {}, "chainKeep": {"image": True}},
+                {"variables": {}, "scripts": {}, "aiCheck": "off"},
+                {"variables": {}, "scripts": {}, "aiCheck": {"resemble": 2}},
+                {"variables": {}, "scripts": {}, "aiCheck": {"hiveAi": "0.5"}},
+                {"variables": {}, "scripts": {}, "aiCheck": {"deepfake": 0.5}},
+                {"variables": {}, "scripts": {}, "aiPath": 5}):
         try:
             server.check_config(bad)
         except ValueError:
@@ -109,8 +124,20 @@ def check_settings_roundtrip():
                 "chainKeep": {"video": "last", "image": "all"},
             })
             assert status == 200 and body["chainKeep"] == {"video": "last", "image": "all"}, body
-            assert json.loads(cfg_path.read_text(encoding="utf-8"))["chainKeep"] == {
-                "video": "last", "image": "all"}
+            # A settings save replaces the whole file, so aiCheck rides along with chainKeep.
+            status, body = h._settings({
+                "variables": {}, "scripts": {},
+                "chainKeep": {"video": "last", "image": "all"},
+                "aiCheck": {"resemble": 0.3, "hiveAi": 0.6, "hiveDf": 0.4},
+                "aiPath": r"D:\Tools\ai-gen_detection",
+            })
+            assert status == 200 and body["aiCheck"]["resemble"] == 0.3, body
+            assert body["aiPath"] == r"D:\Tools\ai-gen_detection", body
+            status, _ = h._settings({"variables": {}, "scripts": {}, "aiCheck": {"resemble": 9}})
+            assert status == 400
+            on_disk = json.loads(cfg_path.read_text(encoding="utf-8"))
+            assert on_disk["chainKeep"] == {"video": "last", "image": "all"}
+            assert on_disk["aiCheck"]["hiveAi"] == 0.6, on_disk
             status, _ = h._settings({
                 "variables": {},
                 "scripts": {},

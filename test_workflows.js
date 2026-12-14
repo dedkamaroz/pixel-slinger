@@ -99,7 +99,7 @@ assert.deepStrictEqual(wfFirstPg(null, snap), snap);
   const firstImgSrc = html.slice(html.indexOf("function firstImageInput("), html.indexOf("async function finishImageAttempt("));
   const { queueRun } = new Function("CFG", "location", "local", "postGen", "pgChain", "outDir",
     "pVideoFields", "pPrepareVideos", "jobStart", "outAbbr", "inputName", "callApi",
-    "finishImageAttempt", "renderJobsUI",
+    "finishImageAttempt", "renderJobsUI", "pgImgEl",
     firstImgSrc + "\n" + queueSrc + "\nreturn { queueRun };")(
     global.CFG,
     { hostname: "127.0.0.1" },
@@ -115,6 +115,7 @@ assert.deepStrictEqual(wfFirstPg(null, snap), snap);
     async () => ({ ok: true, json: { data: [{ url: "https://cdn.example/out.png" }] } }),
     async (urls, id, ctx) => { seen.push({ faceGate: ctx.run.faceGate, scripts: ctx.run.scripts, chain: ctx.run.chain, pg: ctx.job.pg }); },
     () => {},
+    { querySelector: () => null, style: {} },   // the AI loop checkbox stays off in these tests
   );
   const svc = SERVICES.sd55pro;
   // Step 1 of image -> image: empty pg suppresses faceGate despite DOM selection.

@@ -713,6 +713,183 @@ def postprocess(path, keys, chain=False):
 
 
 PG_LIVE = set()   # ids of post-gen runs still going; /api/config publishes it
+# --- AI detector loop: Resemble.ai + Hivedetect, keys from the ai-gen_detection repo ---
+# With the loop armed, the page stages every candidate under outputs/.ai-loop/<id>/ instead
+# of the save folder: only the image the detectors let through is moved out at the end (or,
+# if nothing passed in five generations, the closest one); everything else is deleted with
+# the staging folder. The repo folder is typed on the Configuration tab (blank = the whole
+# feature hides from the page); its .env holds both detector keys and never reaches the
+# browser, the same rule as every provider key here.
+AI_STAGING = OUTPUTS / ".ai-loop"
+RESEMBLE_DETECT = "https://app.resemble.ai/api/v2/detect"
+HIVE_DETECT = ("https://api.thehive.ai/api/v3/hive/"
+               "ai-generated-and-deepfake-content-detection")
+
+
+def ai_repo():
+    """The configured ai-gen_detection repo folder, or None when the field is blank."""
+    try:
+        raw = (read_config().get("aiPath") or "").strip()
+    except (OSError, ValueError):
+        raw = ""
+    return Path(raw) if raw else None
+
+
+def ai_env():
+    """(resemble key, hive key, repo folder) - the configured repo's .env."""
+    repo = ai_repo()
+    env = load_env(repo / ".env") if repo else {}
+    return env.get("RESEMBLE_API_KEY", ""), env.get("THEHIVE_SEC_API_KEY", ""), repo
+
+
+def ai_status():
+    """(ready, human-readable reason, repo folder) for the AI detector loop. A blank
+    path is off, not broken; anything else wrong with the folder, its .env or the keys
+    is reported as the reason, and the page stops the task with it."""
+    rkey, hkey, repo = ai_env()
+    if repo is None:
+        return False, "the ai-gen_detection repo folder is not set - fill it in on the Configuration tab", None
+    if not repo.is_dir():
+        return False, f"the ai-gen_detection repo folder does not exist: {repo}", repo
+    env_file = repo / ".env"
+    if not env_file.is_file():
+        return False, (f"{repo.name} has no .env - copy that repo's .env.example beside its "
+                      f"scripts and add the detector keys"), repo
+    missing = [name for name, key in (("RESEMBLE_API_KEY", rkey),
+                                       ("THEHIVE_SEC_API_KEY", hkey)) if not key]
+    if missing:
+        return False, (f"{', '.join(missing)} not set in {env_file} - add the detector "
+                      f"keys in the ai-gen_detection repo's .env"), repo
+    return True, "", repo
+
+
+def _multipart(field, name, ctype, blob):
+    """One-file multipart body: the detector APIs take no JSON upload and this server
+    is stdlib-only, so the form is built by hand."""
+    boundary = "----" + secrets.token_hex(12)
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; "
+            f"filename=\"{name}\"\r\nContent-Type: {ctype}\r\n\r\n").encode("utf-8")
+    return head + blob + f"\r\n--{boundary}--\r\n".encode("utf-8"), \
+        f"multipart/form-data; boundary={boundary}"
+
+
+def _api_error(e):
+    """An HTTPError carries the provider's own message; surface it, not just the code."""
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            detail = e.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            detail = ""
+        return f"HTTP {e.code}: {detail or e.reason}"
+    return str(e)
+
+
+def resemble_check(path, key):
+    """Resemble Detect: submit the file, poll the uuid, return (image score, label)."""
+    blob, ctype = _multipart("file", path.name,
+                             mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                             path.read_bytes())
+    body = _post_json(RESEMBLE_DETECT, blob, ctype, {"Authorization": f"Bearer {key}"}, 600)
+    item = body.get("item") or {}
+    if body.get("success") is False or not item.get("uuid"):
+        raise RuntimeError(f"Resemble: {body.get('message') or body.get('error') or 'no uuid'}")
+    detect_id = item["uuid"]
+    deadline = time.monotonic() + 180
+    while True:
+        req = urllib.request.Request(f"{RESEMBLE_DETECT}/{detect_id}",
+                                     headers={"Authorization": f"Bearer {key}"})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            item = (json.loads(r.read().decode("utf-8", "replace")) or {}).get("item") or {}
+        status = item.get("status") or "processing"
+        if status == "failed":
+            raise RuntimeError(f"Resemble: detect failed: {json.dumps(item)[:200]}")
+        if status == "completed":
+            break
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Resemble: detect did not finish within 180 s")
+        time.sleep(3)
+    metrics = item.get("image_metrics") or {}
+    if metrics.get("label") is None or metrics.get("score") is None:
+        raise RuntimeError(f"Resemble: no image verdict: {json.dumps(item)[:200]}")
+    return float(metrics["score"]), str(metrics["label"]).upper()
+
+
+def hive_check(path, key):
+    """Hive V3: one synchronous request, return (ai_generated peak, deepfake peak)."""
+    blob, ctype = _multipart("media", path.name,
+                             mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+                             path.read_bytes())
+    body = _post_json(HIVE_DETECT, blob, ctype, {"Authorization": f"Bearer {key}"}, 600)
+    out = body.get("output")
+    if not isinstance(out, list) or not out:
+        raise RuntimeError(f"Hive: {body.get('message') or 'no output'}")
+    scores = {"ai_generated": 0.0, "deepfake": 0.0}
+    for frame in out:            # an image is one frame; peak reads either way
+        for c in frame.get("classes") or []:
+            if c.get("class") in scores:
+                try:
+                    scores[c["class"]] = max(scores[c["class"]], float(c.get("value") or 0.0))
+                except (TypeError, ValueError):
+                    pass
+    return scores["ai_generated"], scores["deepfake"]
+
+
+def ai_check(path, thresholds):
+    """Both detectors on one file. Returns (scores, pass, ratio): pass is every score
+    at or below its threshold, ratio is the worst score/threshold quotient (1 = exactly
+    on the line, lower = more margin) so the page can rank near-misses."""
+    rkey, hkey, repo = ai_env()
+    missing = [name for name, key in (("RESEMBLE_API_KEY", rkey),
+                                      ("THEHIVE_SEC_API_KEY", hkey)) if not key]
+    if missing:
+        raise RuntimeError(f"{', '.join(missing)} not set in {repo / '.env' if repo else 'the repo .env'}")
+    path = Path(path)
+    results, errors = {}, {}
+
+    def run(name, fn):
+        try:
+            results[name] = fn()
+        except Exception as e:            # noqa: BLE001 - reported to the page verbatim
+            errors[name] = _api_error(e)
+
+    jobs = [("resemble", lambda: resemble_check(path, rkey)),
+            ("hive", lambda: hive_check(path, hkey))]
+    threads = [threading.Thread(target=run, args=j) for j in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if errors:
+        raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errors.items()))
+    r_score, r_label = results["resemble"]
+    h_ai, h_df = results["hive"]
+    thr = {k: float(thresholds.get(k) if thresholds and thresholds.get(k) is not None
+                   else DEFAULT_AI_CHECK[k]) for k in DEFAULT_AI_CHECK}
+    ok = (r_score <= thr["resemble"] and h_ai <= thr["hiveAi"] and h_df <= thr["hiveDf"])
+    ratio = max(r_score / thr["resemble"] if thr["resemble"] else r_score,
+                h_ai / thr["hiveAi"] if thr["hiveAi"] else h_ai,
+                h_df / thr["hiveDf"] if thr["hiveDf"] else h_df)
+    return {"resemble": r_score, "label": r_label, "hiveAi": h_ai, "hiveDf": h_df}, ok, ratio
+
+
+def _post_json(url, blob, ctype, headers, timeout):
+    req = urllib.request.Request(url, data=blob, method="POST",
+                                 headers={**headers, "Content-Type": ctype})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.loads(r.read().decode("utf-8", "replace"))
+
+
+def _sweep_stale_staging():
+    """A closed tab can abandon its staging folder; anything untouched for 6h goes.
+    Windows bumps a folder's mtime when a child is added, so an active loop's folder
+    is never old enough to sweep."""
+    cutoff = time.time() - 6 * 3600
+    for d in AI_STAGING.iterdir():
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
 
 
 def start_postprocess(path, keys, chain):
@@ -981,6 +1158,13 @@ DEFAULT_VARIABLES = {
 }
 CHAIN_KEEP_MODES = ("all", "last")
 DEFAULT_CHAIN_KEEP = {"video": "all", "image": "all"}
+# The AI detector loop's pass thresholds, one per scored head: Resemble's image
+# score, Hive's ai_generated and deepfake. A candidate passes only when every one
+# of the three sits at or below its threshold. 0.5 = "likely" territory on both.
+DEFAULT_AI_CHECK = {"resemble": 0.5, "hiveAi": 0.5, "hiveDf": 0.5}
+# The ai-gen_detection repo folder, as typed on the Configuration tab. Blank switches
+# the whole AI check loop off (no checkbox, no thresholds on the page).
+DEFAULT_AI_PATH = ""
 
 
 def check_config(cfg):
@@ -1025,7 +1209,23 @@ def check_config(cfg):
         if not isinstance(val, str) or val not in CHAIN_KEEP_MODES:
             raise ValueError(f"chainKeep.{kind} must be one of {', '.join(CHAIN_KEEP_MODES)}")
         chain_keep[kind] = val
-    return {"variables": variables, "scripts": scripts, "chainKeep": chain_keep}
+    raw_path = cfg.get("aiPath", DEFAULT_AI_PATH)
+    if not isinstance(raw_path, str):
+        raise ValueError("aiPath must be text - the ai-gen_detection repo folder")
+    raw_ai = cfg.get("aiCheck", {})
+    if not isinstance(raw_ai, dict):
+        raise ValueError("aiCheck must be an object")
+    extra_ai = set(raw_ai) - set(DEFAULT_AI_CHECK)
+    if extra_ai:
+        raise ValueError(f"unknown aiCheck keys {sorted(extra_ai)}")
+    ai_check = {}
+    for key, default in DEFAULT_AI_CHECK.items():
+        val = raw_ai.get(key, default)
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not 0 <= val <= 1:
+            raise ValueError(f"aiCheck.{key} must be a number between 0 and 1")
+        ai_check[key] = float(val)
+    return {"variables": variables, "scripts": scripts, "chainKeep": chain_keep,
+            "aiCheck": ai_check, "aiPath": raw_path.strip()}
 
 
 def read_config(path=None):
@@ -1151,10 +1351,18 @@ class Handler(BaseHTTPRequestHandler):
             gkey, bkey, flkey = gemini_key(), bria_key(), bfl_key()
             hint = lambda k: (k[:4] + "..." + k[-4:]) if len(k) > 8 else ""
             try:
-                variables, cfg_error = read_config()["variables"], ""
+                cfg = read_config()
+                variables, cfg_error = cfg["variables"], ""
+                ai_check, ai_path = cfg["aiCheck"], cfg["aiPath"]
             except (OSError, ValueError) as e:
                 variables, cfg_error = {}, f"{CONFIG.name} unreadable: {e}"
+                ai_check, ai_path = dict(DEFAULT_AI_CHECK), DEFAULT_AI_PATH
+            ai_ready, ai_err, _ = ai_status()
             return self._json(200, {
+                "aiCheck": ai_check,
+                "aiPath": ai_path,
+                "aiReady": ai_ready,
+                "aiError": ai_err,
                 "hasGeminiKey": bool(gkey),
                 "geminiKeyHint": hint(gkey),
                 "hasFalKey": bool(fkey),
@@ -1342,6 +1550,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._call(data)
         if path == "/api/save":
             return self._save(data)
+        if path == "/api/loop-start":
+            return self._loop_start()
+        if path == "/api/ai-check":
+            return self._ai_check(data)
+        if path == "/api/pg-step":
+            return self._pg_step(data)
+        if path == "/api/loop-finish":
+            return self._loop_finish(data)
 
         self._json(404, {"error": "not found"})
 
@@ -1485,6 +1701,116 @@ class Handler(BaseHTTPRequestHandler):
         p = PureWindowsPath(dest_dir)
         folder = p.name or p.drive.rstrip(":\\/") or "out"
         return f"{abbr}_{folder}{ext}"
+
+    # --- AI detector loop endpoints ------------------------------------------------
+    # All four are local-page-only: they spend real detector money and move files, the
+    # same trust line /api/settings sits on.
+
+    def _loop_local(self):
+        return self._authed() and self._local_request()
+
+    @staticmethod
+    def _staged(raw):
+        """A path the loop may touch: inside outputs/.ai-loop, and it exists."""
+        if not isinstance(raw, str) or not raw:
+            return None
+        p = Path(raw)
+        try:
+            p.resolve().relative_to(AI_STAGING.resolve())
+        except (ValueError, OSError):
+            return None
+        return p if p.exists() else None
+
+    def _loop_start(self):
+        if not self._loop_local():
+            return self._json(403, {"error": "the AI check loop runs from the local page only"})
+        ready, reason, _ = ai_status()
+        if not ready:
+            return self._json(400, {"error": reason})
+        try:
+            AI_STAGING.mkdir(exist_ok=True)
+            _sweep_stale_staging()
+            staging = AI_STAGING / f"loop-{secrets.token_hex(6)}"
+            staging.mkdir()
+        except OSError as e:
+            return self._json(500, {"error": str(e)})
+        return self._json(200, {"staging": str(staging)})
+
+    def _ai_check(self, data):
+        if not self._loop_local():
+            return self._json(403, {"error": "the AI check loop runs from the local page only"})
+        path = self._staged(data.get("path"))
+        if not path or path.suffix.lower() not in IMAGE_EXTS:
+            return self._json(400, {"error": "expected a staged image path"})
+        # The script that produced this candidate, named by file only - the console line
+        # never carries a script's full path.
+        after = ""
+        key = data.get("script")
+        if isinstance(key, str) and key:
+            spec = next((s for s in postgen_scripts(IMG_PREFIX) if s["key"] == key), None)
+            if spec:
+                after = f" [{Path(_argv(spec['cmd'])[0]).name}]"
+        try:
+            scores, ok, ratio = ai_check(path, data.get("thresholds"))
+        except Exception as e:             # noqa: BLE001 - one line, surfaced to the page
+            log("err", f"AI check {path.name}{after}: {e}", {"postgen": True, "aiCheck": True})
+            return self._json(502, {"error": str(e)})
+        log("sys" if ok else "warn",
+            f"AI check {path.name}{after}: Resemble {scores['resemble']:.3f} ({scores['label']}), "
+            f"Hive AI-gen {scores['hiveAi']:.3f}, deepfake {scores['hiveDf']:.3f} - "
+            f"{'pass' if ok else 'above threshold'}",
+            {"postgen": True, "aiCheck": True})
+        return self._json(200, {"scores": scores, "pass": ok, "ratio": ratio})
+
+    def _pg_step(self, data):
+        """Run exactly one image post-gen script on a staged file, to completion. The
+        loop drives scripts one at a time because it checks each output before deciding
+        whether the next one runs at all."""
+        if not self._loop_local():
+            return self._json(403, {"error": "the AI check loop runs from the local page only"})
+        path = self._staged(data.get("path"))
+        if not path or media_kind(path)[0] != IMG_PREFIX:
+            return self._json(400, {"error": "expected a staged image"})
+        key = data.get("key")
+        spec = next((s for s in postgen_scripts(IMG_PREFIX)
+                     if s.get("key") == key), None) if isinstance(key, str) else None
+        if not spec:
+            return self._json(400, {"error": f"unknown image script {key}"})
+        if spec["label"].lower() == FACE_SCRIPT:
+            return self._json(400, {"error": "compare_faces runs as the generation gate, "
+                                              "not as a loop step"})
+        before = set(path.parent.iterdir())
+        if not run_script(spec["cmd"], path):
+            return self._json(500, {"error": f"{spec['label']} exited non-zero"})
+        out = chain_output(path, before, IMAGE_EXTS)
+        return self._json(200, {"output": str(out),
+                                "script": Path(_argv(spec["cmd"])[0]).name})
+
+    def _loop_finish(self, data):
+        """Move the one keeper out to the save folder (proper name), delete the staging
+        tree - every other candidate from the loop goes with it."""
+        if not self._loop_local():
+            return self._json(403, {"error": "the AI check loop runs from the local page only"})
+        staging = self._staged(data.get("staging"))
+        if not staging or not staging.is_dir():
+            return self._json(400, {"error": "unknown staging folder"})
+        keep = self._staged(data.get("keep")) if data.get("keep") else None
+        final = None
+        try:
+            if keep and keep.is_file():
+                dest_dir = self._dest_dir(data.get("dir"))
+                name = self._out_name(dest_dir, keep.name, data.get("abbr"), data.get("input"))
+                dest, n = dest_dir / name, 2
+                while dest.exists():            # save_media's _2 suffix, for a move
+                    dest = dest_dir / f"{dest.stem}_{n}{dest.suffix}"
+                    n += 1
+                shutil.move(str(keep), str(dest))
+                final = dest
+                log("sys", f"AI loop: kept {keep.name} -> {dest}")
+            shutil.rmtree(staging, ignore_errors=True)
+        except OSError as e:
+            return self._json(500, {"error": str(e)})
+        return self._json(200, {"path": str(final) if final else None})
 
     def _save(self, data):
         if not self._authed():

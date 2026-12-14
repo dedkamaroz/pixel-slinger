@@ -96,7 +96,7 @@ class Element {
   const block=html.slice(html.indexOf("let USERCFG"),html.indexOf("/* ---------- output naming"));
   const ui=new Function("SERVICES","AREAS","document","FORM_HOST","localStorage","window","esc","local",
     "dropZone","callApi","GEMINI","outAbbr","inputName","confirm",
-    'const CUR_KIND = "image", postGen = ()=>[], jobStart = ()=>({}), renderJobsUI = ()=>{}, pgApply = ()=>{}, pgSnap = ()=>({}), post = async()=>({ok:true});\nlet CUR_SVC = null;\n' + block +
+    'const CUR_KIND = "image", postGen = ()=>[], jobStart = ()=>({}), renderJobsUI = ()=>{}, pgApply = ()=>{}, pgSnap = ()=>({}), post = async()=>({ok:true}), pgImgEl = {querySelector:()=>null};\nlet CUR_SVC = null;\n' + block +
     "\nreturn {renderService,FORMS,pList};")(
     SERVICES,{},document,host,localStorage,window,s=>s,(...x)=>errors.push(x),()=>new Element("div"),
     async(url,body)=>{calls.push({url,body});return {ok:false,status:400,json:{error:"test response"}};},
