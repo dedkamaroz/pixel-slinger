@@ -273,8 +273,9 @@ models inside; picking one latches that switch and loads its form.
 
 **Gallery** - the post-gen console and this session's request history.
 
-**Configuration** - the prompt-variable values and the post-gen scripts, up to eight per category.
-Both are stored in `config.json` next to `server.py`, which is gitignored. The first run creates it
+**Configuration** - the prompt-variable values, post-gen chain output retention (separately for
+videos and images), and the post-gen scripts, up to eight per category. All of these are stored in
+`config.json` next to `server.py`, which is gitignored. The first run creates it
 and moves any `POSTVIDGEN_n` / `POSTIMGGEN_n` lines out of `.env`; the removed lines are kept in
 `config_backups/`. The tab works only on the computer running the server, not through the tunnel.
 
@@ -379,10 +380,16 @@ drop-down label is the command's own filename, and saved changes apply without a
 
 Each command runs with **its own folder as the working directory**, so a relative venv activates,
 and with `stdin` at DEVNULL so a trailing `pause` gets EOF rather than waiting on a keypress. The
-saved video's path is appended as the last argument, or substituted for `{}` if the command names
+saved file's path is appended as the last argument, or substituted for `{}` if the command names
 a spot for it. Scripts run strictly in sequence and each is handed **what the previous one
-produced** - the newest video that appeared beside its input, or the same file if it wrote none.
-A failure stops the chain rather than feeding on a half-written file.
+produced** - the newest file of the same kind that appeared beside its input, or the same file if
+it wrote none. A failure stops the chain rather than feeding on a half-written file.
+
+On the **Configuration** tab, **Post-gen chain output** has separate settings for **Video chains**
+and **Image chains** (`Save every step` by default, or `Keep last step only`). When set to `Keep
+last step only`, once a chained run finishes without error, the original saved file and any
+intermediate step files are removed so only the last step's output remains. If a step fails
+mid-chain, earlier files are left intact.
 
 Which scripts run is the local page's decision: a request arriving over the tunnel runs none, the
 same rule that governs the save folder.

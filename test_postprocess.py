@@ -57,8 +57,9 @@ def check_chain():
     original. This is the rPPG -> deai case: rPPG writes <stem>_dm<n>.mp4."""
     scripts = [{"key": "POSTVIDGEN_1", "n": 1, "label": "one", "cmd": '"one.bat"'},
                {"key": "POSTVIDGEN_2", "n": 2, "label": "two", "cmd": '"two.bat"'}]
-    real = server.postgen_scripts, server.run_script
+    real = server.postgen_scripts, server.run_script, server.chain_keep_mode
     server.postgen_scripts = lambda prefix: scripts
+    server.chain_keep_mode = lambda prefix: "all"
     try:
         with tempfile.TemporaryDirectory() as td:
             vid = Path(td) / "bs20_out.mp4"
@@ -105,7 +106,114 @@ def check_chain():
             server.postprocess(vid, ["POSTVIDGEN_9"])
             assert calls == [], calls
     finally:
-        server.postgen_scripts, server.run_script = real
+        server.postgen_scripts, server.run_script, server.chain_keep_mode = real
+
+
+def check_chain_keep():
+    """chainKeep ('all' vs 'last') is configured separately for videos and images:
+    'last' deletes the original saved file and intermediate step outputs once the chain
+    finishes without error, leaving only the final step's output; 'all', unchained runs,
+    in-place steps, unrelated files, and failed chains keep their files intact."""
+    cfg = {
+        "variables": {},
+        "scripts": {
+            "POSTVIDGEN_1": '"v1.bat"',
+            "POSTVIDGEN_2": '"v2.bat"',
+            "POSTVIDGEN_3": '"v3.bat"',
+            "POSTIMGGEN_1": '"i1.bat"',
+            "POSTIMGGEN_2": '"i2.bat"',
+        },
+        "chainKeep": {"video": "last", "image": "all"},
+    }
+
+    def step_writer(fail_on=None, inplace=()):
+        def run(cmd, path):
+            p = Path(path)
+            tag = cmd.strip('"').removesuffix(".bat")
+            if tag == fail_on:
+                return False
+            if tag not in inplace:
+                p.with_name(f"{p.stem}_{tag}{p.suffix}").write_bytes(b"out")
+            return True
+        return run
+
+    with patch.object(server, "read_config", return_value=cfg):
+        # Video set to 'last': 3-step chain removes original, step 1, and step 2;
+        # unrelated files in the same folder are never touched.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            other = d / "unrelated.mp4"
+            other.write_bytes(b"keep")
+            vid = d / "clip.mp4"
+            vid.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer()):
+                server.postprocess(vid, ["POSTVIDGEN_1", "POSTVIDGEN_2", "POSTVIDGEN_3"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["clip_v1_v2_v3.mp4", "unrelated.mp4"], \
+                sorted(f.name for f in d.iterdir())
+
+        # Image still set to 'all': every step's image is kept independently of video='last'.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            img = d / "pic.png"
+            img.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer()):
+                server.postprocess(img, ["POSTIMGGEN_1", "POSTIMGGEN_2"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["pic.png", "pic_i1.png", "pic_i1_i2.png"]
+
+        # Mid-chain failure: nothing is deleted so earlier outputs remain for inspection.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            vid = d / "clip.mp4"
+            vid.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer(fail_on="v2")):
+                server.postprocess(vid, ["POSTVIDGEN_1", "POSTVIDGEN_2"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["clip.mp4", "clip_v1.mp4"]
+
+        # Unchained mode ignores chainKeep='last': original and all outputs stay.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            vid = d / "clip.mp4"
+            vid.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer()):
+                server.postprocess(vid, ["POSTVIDGEN_1", "POSTVIDGEN_2"], chain=False)
+            assert sorted(f.name for f in d.iterdir()) == ["clip.mp4", "clip_v1.mp4", "clip_v2.mp4"]
+
+        # In-place step (writes no new file): final file is never deleted.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            vid = d / "clip.mp4"
+            vid.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer(inplace=("v2",))):
+                server.postprocess(vid, ["POSTVIDGEN_1", "POSTVIDGEN_2"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["clip_v1.mp4"]
+
+        # All in-place: original file is the final output and stays intact.
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            vid = d / "clip.mp4"
+            vid.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer(inplace=("v1",))):
+                server.postprocess(vid, ["POSTVIDGEN_1"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["clip.mp4"]
+
+    # Flip: image='last', video='all' - 1-step image chain keeps only step 1 output, video keeps all.
+    cfg_img_last = dict(cfg, chainKeep={"video": "all", "image": "last"})
+    with patch.object(server, "read_config", return_value=cfg_img_last):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            img = d / "pic.png"
+            img.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer()):
+                server.postprocess(img, ["POSTIMGGEN_1"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["pic_i1.png"]
+
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            vid = d / "clip.mp4"
+            vid.write_bytes(b"orig")
+            with patch.object(server, "run_script", side_effect=step_writer()):
+                server.postprocess(vid, ["POSTVIDGEN_1", "POSTVIDGEN_2"], chain=True)
+            assert sorted(f.name for f in d.iterdir()) == ["clip.mp4", "clip_v1.mp4", "clip_v1_v2.mp4"]
 
 
 def check_kind_split():
@@ -182,6 +290,7 @@ def main():
     check_argv()
     check_run_script_streams()
     check_chain()
+    check_chain_keep()
     check_face_gate()
     check_face_batch_arguments()
     print("ok")

@@ -528,6 +528,17 @@ def postgen_scripts(prefix):
             for key, cmd in scripts.items() if key.startswith(prefix + "_")]
 
 
+def chain_keep_mode(prefix):
+    """How chain mode retains files for one category: 'all' keeps every step's file
+    (including the original saved file); 'last' removes earlier files once the chain
+    finishes successfully, leaving only the last step's output."""
+    kind = "video" if prefix == VID_PREFIX else "image"
+    try:
+        return read_config().get("chainKeep", {}).get(kind, "all")
+    except (OSError, ValueError):
+        return "all"
+
+
 def face_verdict(output):
     verdicts = re.findall(
         r"^Estimated Toolpie-style score: \d+(?:\.\d+)?/100 - "
@@ -650,13 +661,20 @@ def postprocess(path, keys, chain=False):
     encoding starts, so the file existing means nothing - only the process exiting means
     the output is finished. In chain mode a failure stops the run rather than feeding
     the next script a half-written file; run individually, the others still get their go.
+
+    When chain=True and config.json sets chainKeep for this media kind to 'last', every
+    earlier file in the chain (including the original saved file) is removed once the
+    chain finishes without error, leaving only the last step's output.
     """
+    path = Path(path)
     prefix, exts = media_kind(path)
     if not prefix:
         log("warn", f"{path.name} is neither video nor image - no post-gen script run",
             {"postgen": True})
         return
     scripts = {s["key"]: s for s in postgen_scripts(prefix)}
+    keep_last_only = bool(chain) and chain_keep_mode(prefix) == "last"
+    superseded = []
     for key in list(keys)[:MAX_POSTGEN]:
         spec = scripts.get(key)
         if not spec:
@@ -673,7 +691,25 @@ def postprocess(path, keys, chain=False):
             log("err", f"{spec['label']} failed - stopping the post-gen chain",
                 {"postgen": True})
             return
-        path = chain_output(path, before, exts)
+        next_path = chain_output(path, before, exts)
+        if next_path != path:
+            superseded.append(path)
+        path = next_path
+    if keep_last_only and superseded and path.exists():
+        final = path.resolve()
+        seen = set()
+        for old in superseded:
+            resolved = old.resolve()
+            if resolved == final or resolved in seen:
+                continue
+            seen.add(resolved)
+            try:
+                old.unlink()
+                log("sys", f"chain cleanup: removed {old.name}", {"postgen": True})
+            except FileNotFoundError:
+                pass
+            except OSError as e:
+                log("warn", f"chain cleanup: could not remove {old.name}: {e}", {"postgen": True})
 
 
 PG_LIVE = set()   # ids of post-gen runs still going; /api/config publishes it
@@ -923,6 +959,8 @@ DEFAULT_VARIABLES = {
     "wardrobe": ["a t-shirt and jeans", "a hoodie", "a business shirt", "a suit", "a knitted jumper",
                  "a summer dress", "activewear", "pyjamas"],
 }
+CHAIN_KEEP_MODES = ("all", "last")
+DEFAULT_CHAIN_KEEP = {"video": "all", "image": "all"}
 
 
 def check_config(cfg):
@@ -930,7 +968,7 @@ def check_config(cfg):
     if not (isinstance(cfg, dict) and isinstance(cfg.get("variables"), dict)
             and isinstance(cfg.get("scripts"), dict)):
         raise ValueError("expected 'variables' and 'scripts' objects")
-    variables, scripts = {}, {}
+    variables, scripts, chain_keep = {}, {}, {}
     for name, default in DEFAULT_VARIABLES.items():
         vals = cfg["variables"].get(name, default)
         if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
@@ -956,7 +994,18 @@ def check_config(cfg):
         if not argv or not argv[0]:
             raise ValueError(f"{key} names no program")
         scripts[key] = cmd.strip()
-    return {"variables": variables, "scripts": scripts}
+    raw_keep = cfg.get("chainKeep", {})
+    if not isinstance(raw_keep, dict):
+        raise ValueError("chainKeep must be an object")
+    extra_keep = set(raw_keep) - set(DEFAULT_CHAIN_KEEP)
+    if extra_keep:
+        raise ValueError(f"unknown chainKeep keys {sorted(extra_keep)}")
+    for kind, default in DEFAULT_CHAIN_KEEP.items():
+        val = raw_keep.get(kind, default)
+        if not isinstance(val, str) or val not in CHAIN_KEEP_MODES:
+            raise ValueError(f"chainKeep.{kind} must be one of {', '.join(CHAIN_KEEP_MODES)}")
+        chain_keep[kind] = val
+    return {"variables": variables, "scripts": scripts, "chainKeep": chain_keep}
 
 
 def read_config(path=None):
