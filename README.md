@@ -30,7 +30,7 @@ exactly - a lookalike host matches none of them.
 Every model page lays its fields out in the same order:
 
 1. Mode / task selector (where the model has one)
-2. Prompt, then the prompt variables (image models), then a negative prompt (where supported)
+2. Prompt, then the prompt variables (image models, excluding expand/outpaint models), then a negative prompt (where supported)
 3. Inputs: Source image / First frame, Last frame, Reference images, Reference videos, Reference audio, masks
 4. Aspect ratio / size, Resolution, Duration, Number of images
 5. Model-specific knobs (camera, steps, guidance, placement...)
@@ -103,8 +103,10 @@ original placeholders along with the selections, so Load restores both. Every se
 apply. Choices survive switching tabs during the session; Clear inputs resets them. Only placeholders actually
 used in the template require a selection before queueing. Prompts without placeholders
 work as before. The resolved text, not the placeholders or dropdown fields, is sent to the provider.
-Available on every image model that takes a prompt (Nano Banana, Qwen-Image, Seedream, FLUX 3
-Edit, FIBO Expand, FLUX.1 Kontext and Expand). Check with `node test_prompt_variables.js`.
+Available on every non-expand image model that takes a prompt (Nano Banana, Qwen-Image, Seedream,
+FLUX 3 Edit, FLUX.1 Kontext). Image expand/outpaint models (FIBO Expand, FLUX 2 Pro Outpaint,
+FLUX.1 Expand, and any expand/outpaint models added in the future) deliberately omit the Prompt
+variables section. Check with `node test_prompt_variables.js`.
 
 Limits: 14 image inputs, 20 MB total inline request; original Nano Banana works
 best with up to 3 references. Lite is 1K only.
@@ -416,25 +418,30 @@ request is retried, up to **five generations total**. A pinned seed advances on 
 The console reports exhaustion; a script error or missing verdict stops immediately rather
 than spending more generation requests. Retries are new provider requests and may be billed.
 
-### Workflows (image, then video)
+### Workflows (two-step model chains)
 
-A workflow chains two saved prompts: an image model's, then a video model's. Set them up at the
-bottom of the **Configuration** tab: **Add workflow**, give it a name, pick the image model and one
-of its saved prompts, then the video model and one of its saved prompts, and **Save workflows**.
-A step keeps its own copy of the prompt: the text, the negative prompt, the settings and any saved
-reference video. Each save copies the prompt afresh from the model's library, so edits made there
-are picked up. A prompt that is no longer in the library (deleted, or saved on another machine)
-shows as **(saved copy)** and is kept as it is.
+A workflow chains two saved prompts across models: **Image -> Video**, **Image -> Image**, or
+**Video -> Video**. Set them up at the bottom of the **Configuration** tab: **Add workflow**, give
+it a name, pick the **Flow**, choose Step 1's model and saved prompt, then Step 2's model and saved
+prompt, and **Save workflows**. A step keeps its own copy of the prompt: the text, the negative
+prompt, the settings and any saved reference video. Each save copies the prompt afresh from the
+model's library, so edits made there are picked up. A prompt that is no longer in the library
+(deleted, or saved on another machine) shows as **(saved copy)** and is kept as it is.
 
-On the image model's tab, a **Workflow** drop-down appears under the form. Picking a workflow loads
-its image prompt and settings, the same as **Load** in the prompt bar. Tick **then run the video
-step** and queue the request as usual. When each image result is saved (after compare_faces, if
-that is on), the image is uploaded again under its saved name and the video model runs on it. It
-uses the video prompt's settings, and the image goes into the first image input that mode offers.
-For example, Wan reference-to-video takes it as Image 1 beside the saved reference video, and
-frame-to-video takes it as the first frame. The video saves with the video model's own post-gen
-profile, or the global video picks if it has none, and its status and result appear on that
-model's tab. A video prompt saved in text-to-video mode cannot take the image, so the console says so.
+On Step 1's model tab, a **Workflow** drop-down appears under the form. Picking a workflow loads
+Step 1's prompt and settings, the same as **Load** in the prompt bar. Tick the workflow checkbox
+and queue the request as usual. When each Step 1 result is saved, it is uploaded again under its
+saved name and Step 2 runs on it using Step 2's prompt and settings, placing Step 1's output into
+the first matching image or video input that mode offers (preferring `base_video` for video edits).
+For example, Wan reference-to-video takes an image as Image 1 beside the saved reference video, and
+frame-to-video takes it as the first frame. Step 2 saves with Step 2's own post-gen profile, or the
+global picks for that category if it has none, and its status and result appear on Step 2's tab.
+
+For **same-category workflows** (**Image -> Image** and **Video -> Video**), post-gen scripts
+(including `compare_faces`) are skipped on Step 1 and run only on Step 2's output. Cross-category
+**Image -> Video** workflows keep running image post-gen scripts on Step 1 and video post-gen
+scripts on Step 2. If Step 2's saved mode has no matching input (e.g. text-to-video), the console
+reports the error.
 
 Workflows live in `workflows.json`, which git tracks. Commit and push it to share workflows, and
 the installer and `start.bat`'s update bring them to every install. A copy whose `workflows.json`

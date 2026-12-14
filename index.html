@@ -1140,11 +1140,11 @@ sfSummary();   // fill the folder line before a restored fold measures against i
 });
 
 /* ---------- field spec ---------- */
-// Every model form follows one order: mode/task selector, prompt, prompt variables, negative
-// prompt, inputs (source/first frame, last frame, reference images, videos, audio, masks),
-// aspect ratio/size, resolution, duration, number of outputs, model knobs, output format,
-// seed, then app-side toggles. Watermark, generated audio, multi-shot, LLM prompt rewrite and
-// safety knobs are not on any form: each shape() pins them.
+// Every model form follows one order: mode/task selector, prompt, prompt variables (non-expand
+// image models only - never expand/outpaint models), negative prompt, inputs (source/first frame,
+// last frame, reference images, videos, audio, masks), aspect ratio/size, resolution, duration,
+// number of outputs, model knobs, output format, seed, then app-side toggles. Watermark, generated
+// audio, multi-shot, LLM prompt rewrite and safety knobs are not on any form: each shape() pins them.
 const SEED_FIELD = (max = 2147483647) => ["seed","number","Seed",{def:"",min:0,max,step:1,
   hint:"optional - blank is random; reuse a seed to reproduce a result"}];
 /* ---------- BytePlus video models ---------- */
@@ -1393,11 +1393,13 @@ const klingVideos = {
 };
 
 // Prompt-template variables: {{time_of_day}} / {{location}} / {{expression}} / {{wardrobe}}
-// placeholders a user drops into a prompt and fills from the selectors below. Shared by Nano
-// Banana Pro, both Seedream models, FLUX.1 Kontext, and every Qwen-Image model - declared here,
-// above the first consumer (the Qwen factory), so the field spread is not in a const's dead zone.
-// The values live in config.json; setPromptVars fills these option lists in place, so every
-// model sharing a field sees them. VAR_FIXED is the blank and Random every list starts with.
+// placeholders a user drops into a prompt and fills from the selectors below. Shared by
+// non-expand image models that take a prompt (Nano Banana, Seedream, FLUX 3 Edit, FLUX.1
+// Kontext, and Qwen-Image) - NEVER add PRO_PROMPT_VARIABLES / proPromptText / applyPromptVars
+// to image expand/outpaint models (e.g. fiboexpand, fluxoutpaint, bflexpand, or future ones).
+// Declared here, above the first consumer (the Qwen factory), so the field spread is not in a
+// const's dead zone. The values live in config.json; setPromptVars fills these option lists in
+// place, so every model sharing a field sees them. VAR_FIXED is the blank and Random every list starts with.
 const VAR_FIXED = ["", "Random"];
 const PRO_PROMPT_VARIABLES = [
   ["time_of_day","Time of day","replaces {{time_of_day}} in the prompt template"],
@@ -1912,7 +1914,6 @@ const SERVICES = {
     title: "Bria FIBO Expand 1.5 (fal.ai)", fal: "bria/fibo-edit-1.5/expand",
     abbr: "fibo15x",
     results: j => j.image && j.image.url ? [j.image.url] : [],
-    promptText: proPromptText,
     // Contain-fit the source inside the radio-selected canvas as it lands: scale it to 75% of
     // whichever canvas axis binds first, so it fits whole on BOTH axes, then centre it. Also
     // re-called from the orientation/resolution radios with the current orig_w/orig_h (which
@@ -1928,7 +1929,6 @@ const SERVICES = {
     // canvas_size is derived from the orientation+resolution radios (always present); each
     // placement pair is all-or-nothing - half a pair serialises as [1200,null], which fal rejects.
     shape: b => {
-      applyPromptVars(b);
       b.canvas_size = fiboCanvas(b);
       if (b.orig_w !== undefined && b.orig_h !== undefined) b.original_image_size = [b.orig_w, b.orig_h];
       if (b.orig_x !== undefined && b.orig_y !== undefined) b.original_image_location = [b.orig_x, b.orig_y];
@@ -1936,7 +1936,6 @@ const SERVICES = {
     },
     fields: [
       ["prompt","textarea","Prompt",{def:"",rows:3,hint:"optional - describe what fills the new area; omit to just extend"}],
-      ...PRO_PROMPT_VARIABLES,
       ["image_url","file","Source image",{hint:"required"}],
       ["aspect_ratio","select","Aspect ratio",{
         opts:["","1:1","2:3","3:2","3:4","4:3","4:5","5:4","9:16","16:9"], def:"",
@@ -2083,8 +2082,7 @@ const SERVICES = {
     title: "FLUX.1 Expand [pro] (bfl.ai)", bfl: "flux-pro-1.0-expand", abbr: "fx1xp",
     results: j => j.result && j.result.sample ? [j.result.sample] : [],
     prep: bflExpandPrep,
-    shape: b => { applyPromptVars(b); b.prompt_upsampling = false; b.safety_tolerance = 2; },
-    promptText: proPromptText,
+    shape: b => { b.prompt_upsampling = false; b.safety_tolerance = 2; },
     // Same auto-fit as the fal outpaint tab (capped at bfl's 2048px-per-side ceiling).
     fit: (s, w, h) => {
       s.top = s.bottom = Math.min(2048, Math.round(h / 6));
@@ -2092,7 +2090,6 @@ const SERVICES = {
     },
     fields: [
       ["prompt","textarea","Prompt",{def:"",rows:3,hint:"optional - describe what fills the new area; omit to just extend"}],
-      ...PRO_PROMPT_VARIABLES,
       ["image","file","Source image",{hint:"required - the image to expand outward"}],
       ["top","number","Expand top (px)",{def:256,min:0,max:2048,hint:"pixels added above; 0 keeps that edge"}],
       ["bottom","number","Expand bottom (px)",{def:256,min:0,max:2048,hint:"pixels added below"}],
@@ -2725,12 +2722,16 @@ function promptBar(svcId, ta, apply, fresh, ctx){
 }
 
 /* ---------- workflows ---------- */
-// workflows.json (tracked in git, so it ships with the app): an image step and a video step,
-// each a model id plus a copy of a saved prompt record (body, neg, params, video). An image
-// tab whose model starts a workflow shows a picker and a checkbox; ticked, each saved image
-// is uploaded and fed to the video step, which runs on that model's own post-gen profile.
+// workflows.json (tracked in git, so it ships with the app): two-step chains (image -> video,
+// image -> image, or video -> video), each step a kind, model id, and copy of a saved prompt
+// record (body, neg, params, video). A tab whose model starts a workflow shows a picker and a
+// checkbox; ticked, each saved output from step 1 is uploaded and fed to step 2, which runs on
+// step 2's own post-gen profile. Same-category workflows skip post-gen scripts on step 1 and
+// only run them on step 2's output.
 let WORKFLOWS = [];
 const WFSEL = {};                                 // svcId -> {wid, on}, this session only
+const wfSameCategory = wf => !!(wf && wf.first.kind === wf.second.kind);
+const wfFirstPg = (wf, snap) => wfSameCategory(wf) ? {true: [[], false], false: [[], false]} : snap;
 async function loadWorkflows(){
   const r = await fetch("/api/workflows", {headers:{"X-Local-Token":LOCAL_TOKEN}});
   const j = await r.json();
@@ -2746,9 +2747,9 @@ function wfLoadPrompt(svc, state, p){
   pLoadParams(svc, state, p);
   pLoadVideo(svc, state, p);
 }
-// The video step's form: defaults, then the saved prompt, then the image in the first image
-// input the chosen mode shows (the same pick that names outputs after their input).
-function wfVideoForm(svc, p, image){
+// Step 2's form: defaults, then the saved prompt, then step 1's output placed into the first
+// matching image or video input the chosen mode shows (preferring base_video for video edits).
+function wfStepForm(svc, p, mediaUrl, inputKind = "image"){
   const state = {};
   svc.fields.forEach(([n,t,l,o])=>{ if (o.def !== undefined) state[n] = numOrBlank(t, o.def); });
   wfLoadPrompt(svc, state, p);
@@ -2761,22 +2762,35 @@ function wfVideoForm(svc, p, image){
     if (!opts.map(String).includes(String(state[n]))) state[n] = o.num ? Number(o.def) : o.def;
   });
   formSettle(svc, state);
-  const f =svc.fields.find(([n,t,l,o]) => ["file","files"].includes(t)
-    && !/mask|video|audio|last|tail|^end/i.test(n + " " + l) && (!o.when || o.when(state)));
-  if (!f) throw new Error(`${svc.title} takes no image in the mode its prompt was saved with`);
-  state[f[0]] = f[1] === "files" ? [image] : image;
+  let f;
+  if (inputKind === "video"){
+    const vfs = pVideoFields(svc, state);
+    f = vfs.find(([n]) => n === "base_video") || vfs[0];
+    if (!f) throw new Error(`${svc.title} takes no video in the mode its prompt was saved with`);
+  } else {
+    f = svc.fields.find(([n,t,l,o]) => ["file","files"].includes(t)
+      && !/mask|video|audio|last|tail|^end/i.test(n + " " + l) && (!o.when || o.when(state)));
+    if (!f) throw new Error(`${svc.title} takes no image in the mode its prompt was saved with`);
+  }
+  state[f[0]] = f[1] === "files" ? [mediaUrl] : mediaUrl;
   return state;
 }
-// What the video model's own tab would run: its post-gen profile, else the global video picks.
-function wfVideoPg(id){
-  const keys = new Set((CFG.postgenVideo || []).map(x => x.key));
+const wfVideoForm = (svc, p, image) => wfStepForm(svc, p, image, "image");
+// What step 2's own tab would run: its post-gen profile, else the global picks for its kind.
+function wfStepPg(id, isVid = true){
+  const list = isVid ? CFG.postgenVideo : CFG.postgenImage;
+  const store = isVid ? "postvidgen" : "postimggen";
+  const keys = new Set((list || []).map(x => x.key));
   const prof = USERCFG.postgenProfiles[id];
-  const picks = prof ? prof.scripts : [1,2,3].map(i => localStorage.getItem("postvidgen" + i) || "");
-  const chain = prof ? prof.chain : localStorage.getItem("postvidgenchain") === "1";
-  return {true: [picks.filter(k => keys.has(k)), chain], false: [[], false]};
+  const picks = prof ? prof.scripts : [1,2,3].map(i => localStorage.getItem(store + i) || "");
+  const chain = prof ? prof.chain : localStorage.getItem(store + "chain") === "1";
+  const picked = [picks.filter(k => keys.has(k)), chain];
+  return isVid ? {true: picked, false: [[], false]} : {true: [[], false], false: picked};
 }
-async function wfRunVideo(wf, url, path){
-  const id = wf.video.svc, svc = SERVICES[id];
+const wfVideoPg = id => wfStepPg(id, true);
+async function wfRunStep2(wf, url, path){
+  const step1 = wf.first, step2 = wf.second, id = step2.svc, svc = SERVICES[id];
+  const isVid2 = step2.kind === "video";
   // Its own status line at the top of the model's results panel: a batch starts several
   // runs at once, and a shared line would let one run's finish mark the others done.
   const out = OUTS[id] || (OUTS[id] = document.createElement("div"));
@@ -2784,44 +2798,56 @@ async function wfRunVideo(wf, url, path){
   status.setAttribute("aria-live", "polite");
   out.prepend(status);
   try {
-    if (!svc) throw new Error(`video model ${id} is not in this version of the app`);
-    local("sys", `workflow "${wf.name}": image saved, starting ${svcModel(svc)}`);
-    // Re-uploaded under the saved file's name, so the video is named after the image.
+    if (!svc) throw new Error(`${step2.kind} model ${id} is not in this version of the app`);
+    local("sys", `workflow "${wf.name}": ${step1.kind} saved, starting ${svcModel(svc)}`);
+    // Re-uploaded under the saved file's name, so step 2's output is named after step 1's.
     const r = await fetch(url.startsWith("data:") ? url : blobUrl(url));
-    if (!r.ok) throw new Error(`image fetch failed (${r.status})`);
+    if (!r.ok) throw new Error(`${step1.kind} fetch failed (${r.status})`);
     const blob = await r.blob();
-    const name = (path || "").split(/[\\/]/).pop() || `workflow.${(blob.type.split("/")[1] || "png")}`;
+    const fallbackExt = blob.type.split("/")[1] || (step1.kind === "video" ? "mp4" : "png");
+    const name = (path || "").split(/[\\/]/).pop() || `workflow.${fallbackExt}`;
     const up = await uploadFile(new File([blob], name, {type: blob.type}));
-    if (!up) throw new Error("image upload failed");
-    await queueRun(svc, wfVideoForm(svc, wf.video.prompt, up.url), {
-      send: document.createElement("button"), status, out, video: true, pg: wfVideoPg(id)});
+    if (!up) throw new Error(`${step1.kind} upload failed`);
+    const form = wfStepForm(svc, step2.prompt, up.url, step1.kind);
+    if (svc.fit && step1.kind === "image" && typeof createImageBitmap === "function"){
+      const bmp = await createImageBitmap(blob);
+      try { svc.fit(form, bmp.width, bmp.height); } finally { bmp.close(); }
+    }
+    await queueRun(svc, form, {
+      send: document.createElement("button"), status, out, video: isVid2, pg: wfStepPg(id, isVid2)});
   } catch(e){
-    status.className = "note bad"; status.textContent = "workflow video step failed";
+    status.className = "note bad"; status.textContent = `workflow ${step2.kind} step failed`;
     local("err", `workflow "${wf.name}": ${e.message}`);
   }
 }
-// The picker under an image tab's form. Picking a workflow loads its image prompt and
-// settings into the form; the checkbox arms the video step for the next Queue request.
+// The picker under a model tab's form. Picking a workflow loads step 1's prompt and
+// settings into the form; the checkbox arms step 2 for the next Queue request.
 function wfRow(id, state, svc){
-  const wfs = WORKFLOWS.filter(w => w.image.svc === id);
+  const wfs = WORKFLOWS.filter(w => w.first.svc === id);
   if (!wfs.length) return;
   const pick = WFSEL[id] ||= {wid: null, on: false};
   if (!wfs.some(w => w.id === pick.wid)) Object.assign(pick, {wid: null, on: false});
+  const cur = wfs.find(w => w.id === pick.wid);
+  const hint = cur
+    ? (wfSameCategory(cur)
+        ? `then run ${cur.second.kind} step 2 (post-gen runs on step 2 only)`
+        : `then run the ${cur.second.kind} step on each saved ${cur.first.kind}`)
+    : `then run step 2 on each saved ${CUR_KIND}`;
   const row = document.createElement("div"); row.className = "actions wf-row";
   row.innerHTML = `<label class="note">Workflow <select aria-label="Workflow"></select></label>
-    <label class="note"><input type="checkbox"> then run the video step on each saved image</label>`;
+    <label class="note"><input type="checkbox"> ${esc(hint)}</label>`;
   const sel = row.querySelector("select"), box = row.querySelector("input");
   sel.innerHTML = `<option value="">- none -</option>` + wfs.map(w =>
-    `<option value="${w.id}">${esc(w.name)} &rarr; ${esc(svcModel(SERVICES[w.video.svc]))}</option>`).join("");
+    `<option value="${w.id}">${esc(w.name)} &rarr; ${esc(svcModel(SERVICES[w.second.svc]))}</option>`).join("");
   sel.value = pick.wid ?? "";
   box.checked = pick.on; box.disabled = pick.wid == null;
   sel.onchange = ()=>{
     const w = sel.value === "" ? null : wfs.find(w => w.id === Number(sel.value));
     Object.assign(pick, {wid: w ? w.id : null, on: !!w && pick.on});
     if (w){
-      wfLoadPrompt(svc, state, w.image.prompt);
+      wfLoadPrompt(svc, state, w.first.prompt);
       // Keep the prompt bar on the prompt now in the box, so its Update cannot overwrite another one.
-      if (pList(id).some(p => p.id === w.image.prompt.id)) PSEL[id] = w.image.prompt.id;
+      if (pList(id).some(p => p.id === w.first.prompt.id)) PSEL[id] = w.first.prompt.id;
     }
     renderService(id, state);
   };
@@ -3058,7 +3084,7 @@ function renderService(id, state){
     grid.appendChild(row);
   });
   FORM_HOST.appendChild(grid);
-  if (CUR_KIND === "image") wfRow(id, state, svc);
+  wfRow(id, state, svc);
 
   const acts = document.createElement("div"); acts.className = "actions";
   const send = document.createElement("button"); send.textContent = "Queue request";
@@ -3078,10 +3104,11 @@ function renderService(id, state){
   FORM_HOST.appendChild(out);
 
   send.onclick = ()=>{
-    // A ticked workflow on this tab runs its video step once the image is saved.
+    // A ticked workflow on this tab runs step 2 once step 1's output is saved.
+    // Same-category workflows (image -> image, video -> video) defer post-gen scripts to step 2.
     const wf = WFSEL[id]?.on && WORKFLOWS.find(w => w.id === WFSEL[id].wid);
-    return queueRun(svc, state, {send, status, out, video: CUR_KIND === "video", pg: pgSnap(),
-      onSaved: wf ? (url, path) => wfRunVideo(wf, url, path) : undefined});
+    return queueRun(svc, state, {send, status, out, video: CUR_KIND === "video", pg: wfFirstPg(wf, pgSnap()),
+      onSaved: wf ? (url, path) => wfRunStep2(wf, url, path) : undefined});
   };
 }
 
@@ -3172,7 +3199,7 @@ async function queueRun(svc, state, {send, status, out, video, pg, onSaved}){
       }
       return finish(urls, svc.geminiImage, () => showGeminiImageInfo(out, j));
     }
-    if (svc.omni){ status.textContent = "generating..."; trackOmni(j, status, out, abbr, input, job); return; }
+    if (svc.omni){ status.textContent = "generating..."; trackOmni(j, status, out, abbr, input, job, run.onSaved); return; }
     // Synchronous image paths: ModelArk, QwenCloud, and Bria's v1 automotive routes all
     // carry the result in this one response (Bria v1 at top-level url, via results()).
     if (svc.arkImage || svc.qwenImage || svc.briav1){
@@ -3214,12 +3241,12 @@ async function queueRun(svc, state, {send, status, out, video, pg, onSaved}){
     status.className = "note"; status.textContent = `request ${rid||"?"} queued`;
     if (!rid){ renderJobsUI(); return; }
     if (svc.fal && !run.video) return trackFal(svc, j, status, out, abbr, input, job, finish);
-    else if (svc.fal) trackFal(svc, j, status, out, abbr, input, job);
+    else if (svc.fal) trackFal(svc, j, status, out, abbr, input, job, null, run.onSaved);
     else if (svc.bria) return trackBria(svc, j, status, finish);
     else if (svc.bfl) return trackBfl(svc, j, status, finish);
-    else if (svc.kling) trackKling(rid, status, out, abbr, input, job);
-    else if (svc.qwen) trackQwen(rid, status, out, abbr, input, job);
-    else if (svc.ark) trackArk(svc, rid, status, out, abbr, input, job);
+    else if (svc.kling) trackKling(rid, status, out, abbr, input, job, run.onSaved);
+    else if (svc.qwen) trackQwen(rid, status, out, abbr, input, job, run.onSaved);
+    else if (svc.ark) trackArk(svc, rid, status, out, abbr, input, job, run.onSaved);
   };
   const form = structuredClone(state);
   // One draw per click, on the copy: a retry repeats the same request, the form keeps Random.
@@ -3229,14 +3256,15 @@ async function queueRun(svc, state, {send, status, out, video, pg, onSaved}){
     form[n] = pool[Math.floor(Math.random() * pool.length)];
     if (form[n]) local("sys", `random ${label.toLowerCase()}: ${form[n]}`);
   });
-  const scripts = video ? [] : postGen(false);
+  const imgPg = pg?.[false];
+  const scripts = video ? [] : (imgPg ? imgPg[0] : postGen(false));
   const gate = scripts.length && (CFG.postgenImage || []).find(x =>
     x.label.toLowerCase() === "compare_faces" && scripts.includes(x.key));
   const run = {form, video, pg, onSaved};
   if (gate && ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname)){
     const sourceImage = firstImageInput(svc, form);
     if (sourceImage) Object.assign(run, {sourceImage, scripts, faceGate:gate.key,
-                                         chain:pgChain(false), dir:outDir()});
+                                         chain: imgPg ? imgPg[1] : pgChain(false), dir:outDir()});
     else local("warn", "compare_faces skipped: generation has no source image");
   }
   try {
@@ -3273,7 +3301,7 @@ function inputName(svc, state){
 // No webhook on this path: submit hands back status_url and response_url, both GETs.
 // Using the URLs fal returns rather than building them - for a nested endpoint id
 // (bytedance/seedream/v5/pro/edit) the request path is not the endpoint id.
-async function trackFal(svc, sub, statusEl, outEl, abbr, input, job, finish){
+async function trackFal(svc, sub, statusEl, outEl, abbr, input, job, finish, onSaved){
   const get = url => callApi(url, null, { method:"GET" });
   for (let i=0; i<150; i++){
     await new Promise(r=> setTimeout(r, 4000));
@@ -3310,7 +3338,7 @@ async function trackFal(svc, sub, statusEl, outEl, abbr, input, job, finish){
     }
     if (finish) return finish(urls, sub.request_id);
     statusEl.textContent = `${sub.request_id} :: DONE (${urls.length})`;
-    urls.forEach(u => showResult(outEl, u, sub.request_id, abbr, input, { job }));
+    urls.forEach(u => showResult(outEl, u, sub.request_id, abbr, input, { job, onSaved }));
     return;
   }
   statusEl.textContent = `${sub.request_id} :: timed out polling`;
@@ -3378,7 +3406,7 @@ async function trackBfl(svc, sub, statusEl, finish){
 /* ---------- BytePlus polling ---------- */
 // One GET per tick until the task is terminal. Result URLs are signed and expire, which is
 // why showResult saves on sight rather than waiting for a click.
-async function trackArk(svc, id, statusEl, outEl, abbr, input, job){
+async function trackArk(svc, id, statusEl, outEl, abbr, input, job, onSaved){
   for (let i=0; i<300; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${ARK}/contents/generations/tasks/${id}`, null,
@@ -3405,7 +3433,7 @@ async function trackArk(svc, id, statusEl, outEl, abbr, input, job){
       return;
     }
     statusEl.textContent = `${id} :: DONE`;
-    urls.forEach(u => showResult(outEl, u, id, abbr, input, { job }));
+    urls.forEach(u => showResult(outEl, u, id, abbr, input, { job, onSaved }));
     // Only present when the form asked for it - the chaining frame for the next clip.
     if (j.content && j.content.last_frame_url)
       showResult(outEl, j.content.last_frame_url, id + "-last", abbr, input, { job });
@@ -3417,7 +3445,7 @@ async function trackArk(svc, id, statusEl, outEl, abbr, input, job){
 /* ---------- Kling polling ---------- */
 // One GET covers every Kling model. 4k and 15s jobs run long, hence the longer ceiling
 // than fal's - 450 ticks is half an hour.
-async function trackKling(id, statusEl, outEl, abbr, input, job){
+async function trackKling(id, statusEl, outEl, abbr, input, job, onSaved){
   for (let i=0; i<450; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${KLING}/tasks?task_ids=${encodeURIComponent(id)}`, null,
@@ -3444,7 +3472,7 @@ async function trackKling(id, statusEl, outEl, abbr, input, job){
       return;
     }
     statusEl.textContent = `${id} :: DONE (${urls.length})`;
-    urls.forEach(u => showResult(outEl, u, id, abbr, input, { job }));
+    urls.forEach(u => showResult(outEl, u, id, abbr, input, { job, onSaved }));
     return;
   }
   statusEl.textContent = `${id} :: timed out polling`;
@@ -3453,7 +3481,7 @@ async function trackKling(id, statusEl, outEl, abbr, input, job){
 /* ---------- QwenCloud polling ---------- */
 // GET /tasks/{id} until task_status is terminal. Their sample 1080p run took twelve minutes
 // end to end and 30s clips run longer, so the ceiling matches Kling's half hour.
-async function trackQwen(id, statusEl, outEl, abbr, input, job){
+async function trackQwen(id, statusEl, outEl, abbr, input, job, onSaved){
   for (let i=0; i<450; i++){
     await new Promise(r=> setTimeout(r, 4000));
     const r = await callApi(`${QWEN}/tasks/${encodeURIComponent(id)}`, null,
@@ -3478,7 +3506,7 @@ async function trackQwen(id, statusEl, outEl, abbr, input, job){
       return;
     }
     statusEl.textContent = `${id} :: DONE`;
-    showResult(outEl, o.video_url, id, abbr, input, { job });
+    showResult(outEl, o.video_url, id, abbr, input, { job, onSaved });
     return;
   }
   statusEl.textContent = `${id} :: timed out polling`;
@@ -3505,7 +3533,7 @@ function omniFindFile(scope){
   })(scope);
   return found;
 }
-async function trackOmni(interaction, statusEl, outEl, abbr, input, job){
+async function trackOmni(interaction, statusEl, outEl, abbr, input, job, onSaved){
   // The interaction id (not the file id) is what edit/extend needs as previous_interaction_id,
   // so surface it - in the console and on the result card - or the chaining field is unusable.
   const iid = interaction && interaction.id;
@@ -3528,7 +3556,7 @@ async function trackOmni(interaction, statusEl, outEl, abbr, input, job){
     if (f.state === "ACTIVE"){
       const dl = `${GEMINI}/${fileId}:download?alt=media`;
       statusEl.textContent = `${short} :: DONE`;
-      showResult(outEl, dl, label, abbr, input, { video:true, previewUrl: blobUrl(dl), job });
+      showResult(outEl, dl, label, abbr, input, { video:true, previewUrl: blobUrl(dl), job, onSaved });
       return;
     }
     await new Promise(r=> setTimeout(r, 4000));
@@ -3803,16 +3831,22 @@ const wfModels = kind => GROUPS.filter(g => g.label.includes(kind)).flatMap(g =>
 async function renderWorkflowsCfg(host){
   const list = structuredClone(WORKFLOWS);
   const MODELS = {image: wfModels("IMAGE"), video: wfModels("VIDEO")};
+  const FLOWS = [
+    ["image:video", "Image \u2192 Video"],
+    ["image:image", "Image \u2192 Image"],
+    ["video:video", "Video \u2192 Video"],
+  ];
   host.innerHTML = `<div class="category" style="margin-top:22px">Workflows</div>
-    <p class="note">Generate an image, then a video from it. The image prompt loads when the workflow is picked on its
-      model's tab; tick "then run the video step" there and the video starts once the image is saved, with the video
-      model's own post-gen profile. Saved to workflows.json, which is pushed to GitHub with the app.</p>
+    <p class="note">Chain two models: Image &rarr; Video, Image &rarr; Image, or Video &rarr; Video. Step 1's prompt
+      loads when the workflow is picked on its model's tab; tick the workflow box there and step 2 starts once step 1
+      is saved, with step 2's own post-gen profile. Same-category workflows run post-gen scripts on step 2's output
+      only. Saved to workflows.json, which is pushed to GitHub with the app.</p>
     <div class="wf-list"></div>
     <div class="actions"><button type="button" class="ghost wf-add">Add workflow</button>
       <button type="button" class="wf-save">Save workflows</button><span class="note" aria-live="polite"></span></div>`;
   const listEl = host.querySelector(".wf-list"), status = host.querySelector(".actions .note");
   const copy = (svc, pid) => { const p = pList(svc).find(p => p.id === pid); return p && structuredClone(p); };
-  const step = (svc) => ({svc, prompt: pFirst(svc) && structuredClone(pFirst(svc))});
+  const step = (kind, svc) => ({kind, svc, prompt: pFirst(svc) && structuredClone(pFirst(svc))});
   const row = (label, el) => {
     const r = document.createElement("div"); r.className = "row";
     r.innerHTML = `<div class="lbl">${label}</div>`;
@@ -3833,15 +3867,21 @@ async function renderWorkflowsCfg(host){
       const name = document.createElement("input"); name.type = "text"; name.value = w.name;
       name.oninput = () => w.name = name.value;
       grid.appendChild(row("Name", name));
-      ["image", "video"].forEach(kind => {
-        const s = w[kind];
-        const models = MODELS[kind].some(([id]) => id === s.svc) ? MODELS[kind] : [[s.svc, s.svc + " (not in this version)"], ...MODELS[kind]];
-        grid.appendChild(row(kind === "image" ? "Image model" : "Video model",
-          select(models, s.svc, v => { w[kind] = step(v); draw(); })));
+      grid.appendChild(row("Flow", select(FLOWS, `${w.first.kind}:${w.second.kind}`, v => {
+        const [k1, k2] = v.split(":");
+        if (w.first.kind !== k1) w.first = step(k1, MODELS[k1][0][0]);
+        if (w.second.kind !== k2) w.second = step(k2, MODELS[k2][0][0]);
+        draw();
+      })));
+      [["first", "Step 1"], ["second", "Step 2"]].forEach(([slot, label]) => {
+        const s = w[slot], k = s.kind, kLbl = k === "image" ? "image" : "video";
+        const models = MODELS[k].some(([id]) => id === s.svc) ? MODELS[k] : [[s.svc, s.svc + " (not in this version)"], ...MODELS[k]];
+        grid.appendChild(row(`${label} model (${kLbl})`,
+          select(models, s.svc, v => { w[slot] = step(k, v); draw(); })));
         const prompts = pList(s.svc).map(p => [p.id, p.title]);
         if (s.prompt && !prompts.some(([id]) => id === s.prompt.id)) prompts.unshift([s.prompt.id, s.prompt.title + " (saved copy)"]);
         if (!prompts.length) prompts.push(["", "- no saved prompts for this model -"]);
-        grid.appendChild(row(kind === "image" ? "Image prompt" : "Video prompt",
+        grid.appendChild(row(`${label} prompt`,
           select(prompts, s.prompt ? s.prompt.id : "", v => { s.prompt = copy(s.svc, Number(v)) || s.prompt; })));
       });
       const del = document.createElement("button"); del.type = "button"; del.className = "ghost"; del.textContent = "Remove workflow";
@@ -3853,7 +3893,8 @@ async function renderWorkflowsCfg(host){
   host.querySelector(".wf-add").onclick = () => {
     let id = Date.now();
     while (list.some(w => w.id === id)) id++;
-    list.push({id, name: `Workflow ${list.length + 1}`, image: step(MODELS.image[0][0]), video: step(MODELS.video[0][0])});
+    list.push({id, name: `Workflow ${list.length + 1}`,
+      first: step("image", MODELS.image[0][0]), second: step("video", MODELS.video[0][0])});
     draw();
   };
   const save = host.querySelector(".wf-save");
@@ -3861,9 +3902,9 @@ async function renderWorkflowsCfg(host){
     status.className = "note";
     for (const w of list){
       w.name = w.name.trim();
-      for (const kind of ["image", "video"]) w[kind].prompt = (w[kind].prompt && copy(w[kind].svc, w[kind].prompt.id)) || w[kind].prompt;
+      for (const slot of ["first", "second"]) w[slot].prompt = (w[slot].prompt && copy(w[slot].svc, w[slot].prompt.id)) || w[slot].prompt;
       const bad = !w.name ? "every workflow needs a name"
-        : ["image", "video"].find(k => !w[k].prompt) && `"${w.name}": pick a saved prompt for both steps (save one on the model's tab first)`;
+        : ["first", "second"].find(s => !w[s].prompt) && `"${w.name}": pick a saved prompt for both steps (save one on the model's tab first)`;
       if (bad){ status.className = "note bad"; status.textContent = bad; return; }
     }
     save.disabled = true; status.textContent = "saving...";

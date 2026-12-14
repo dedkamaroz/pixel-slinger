@@ -914,29 +914,49 @@ def migrate_browser_prompts(origin, items, path=None, backups=None):
     return {"prompts": len(incoming), "unparsed": unparsed, "backup": str(backup)}
 
 
-# --- workflows.json: image -> video chains -------------------------------------------
+# --- workflows.json: two-step model chains -------------------------------------------
 # Tracked in git (unlike user_config.json), so saved workflows ship with every push and
 # every install. Each step keeps its own copy of the prompt record it was built from.
+# Supports image -> video, image -> image, and video -> video (legacy {image, video}
+# entries are normalised to {first, second} on read).
 WORKFLOWS = ROOT / "workflows.json"
+WORKFLOW_PAIRS = {("image", "video"), ("image", "image"), ("video", "video")}
 
 
 def check_workflows(data):
-    """The workflow list, validated. Raises ValueError on anything malformed."""
+    """The workflow list, validated and normalised. Raises ValueError on anything malformed."""
     wfs = data.get("workflows") if isinstance(data, dict) else None
     if not isinstance(wfs, list):
         raise ValueError("expected a 'workflows' list")
+    out = []
     for w in wfs:
         if not (isinstance(w, dict) and _valid_id(w.get("id"))
                 and isinstance(w.get("name"), str) and w["name"].strip()):
             raise ValueError("every workflow needs an integer id and a name")
-        for step in ("image", "video"):
-            s = w.get(step)
-            if not (isinstance(s, dict) and isinstance(s.get("svc"), str) and s["svc"]
-                    and _valid_prompt(s.get("prompt"))):
-                raise ValueError(f"workflow '{w['name']}': {step} step needs a model and a saved prompt")
-    if len({w["id"] for w in wfs}) != len(wfs):
+        if "first" in w or "second" in w:
+            steps = {}
+            for slot in ("first", "second"):
+                s = w.get(slot)
+                if not (isinstance(s, dict) and s.get("kind") in ("image", "video")
+                        and isinstance(s.get("svc"), str) and s["svc"]
+                        and _valid_prompt(s.get("prompt"))):
+                    raise ValueError(f"workflow '{w['name']}': {slot} step needs a kind, a model and a saved prompt")
+                steps[slot] = {"kind": s["kind"], "svc": s["svc"], "prompt": s["prompt"]}
+            if (steps["first"]["kind"], steps["second"]["kind"]) not in WORKFLOW_PAIRS:
+                raise ValueError(f"workflow '{w['name']}': {steps['first']['kind']} -> {steps['second']['kind']} is not supported")
+            out.append({"id": w["id"], "name": w["name"], "first": steps["first"], "second": steps["second"]})
+        else:
+            steps = {}
+            for slot, kind in (("first", "image"), ("second", "video")):
+                s = w.get(kind)
+                if not (isinstance(s, dict) and isinstance(s.get("svc"), str) and s["svc"]
+                        and _valid_prompt(s.get("prompt"))):
+                    raise ValueError(f"workflow '{w['name']}': {kind} step needs a model and a saved prompt")
+                steps[slot] = {"kind": kind, "svc": s["svc"], "prompt": s["prompt"]}
+            out.append({"id": w["id"], "name": w["name"], "first": steps["first"], "second": steps["second"]})
+    if len({w["id"] for w in out}) != len(out):
         raise ValueError("workflow ids must be unique")
-    return {"workflows": wfs}
+    return {"workflows": out}
 
 
 def read_workflows(path=None):

@@ -108,18 +108,35 @@ def check_ops():
 
 
 def check_workflows():
-    step = lambda svc: {"svc": svc, "prompt": {"id": 1, "title": "t", "body": "b", "params": {"mode": "x"}}}
-    good = {"workflows": [{"id": 5, "name": "w", "image": step("sd55pro"), "video": step("happywanprime")}]}
+    prompt = {"id": 1, "title": "t", "body": "b", "params": {"mode": "x"}}
+    step = lambda svc: {"svc": svc, "prompt": prompt}
+    kstep = lambda kind, svc: {"kind": kind, "svc": svc, "prompt": prompt}
+    legacy = {"workflows": [{"id": 5, "name": "w", "image": step("sd55pro"), "video": step("happywanprime")}]}
+    expected_legacy = {"workflows": [{"id": 5, "name": "w",
+        "first": kstep("image", "sd55pro"), "second": kstep("video", "happywanprime")}]}
+    multi = {"workflows": [
+        {"id": 5, "name": "img-vid", "first": kstep("image", "sd55pro"), "second": kstep("video", "happywanprime")},
+        {"id": 6, "name": "img-img", "first": kstep("image", "nbpro"), "second": kstep("image", "sd55pro")},
+        {"id": 7, "name": "vid-vid", "first": kstep("video", "k30"), "second": kstep("video", "k30omni")},
+    ]}
     with tempfile.TemporaryDirectory() as d:
         path = Path(d) / "workflows.json"
         assert server.read_workflows(path) == {"workflows": []}, "no file reads as an empty list"
-        server.write_user_config(server.check_workflows(good), path)
-        assert server.read_workflows(path) == good
-    w = good["workflows"][0]
+        # Legacy {image, video} files on disk load and normalise to {first, second}.
+        server.write_user_config(legacy, path)
+        assert server.read_workflows(path) == expected_legacy
+        # New {first, second} workflows (including same-category) round-trip cleanly.
+        server.write_user_config(server.check_workflows(multi), path)
+        assert server.read_workflows(path) == multi
+    w = legacy["workflows"][0]
+    w2 = multi["workflows"][1]
     for bad in ({}, {"workflows": {}}, {"workflows": [dict(w, name=" ")]},
                 {"workflows": [dict(w, id="5")]}, {"workflows": [w, w]},
                 {"workflows": [dict(w, video={"svc": "k30"})]},
-                {"workflows": [dict(w, image={"svc": "", "prompt": step("x")["prompt"]})]}):
+                {"workflows": [dict(w, image={"svc": "", "prompt": prompt})]},
+                {"workflows": [dict(w2, first=kstep("video", "k30"), second=kstep("image", "sd55pro"))]},
+                {"workflows": [dict(w2, first=kstep("audio", "nbpro"))]},
+                {"workflows": [dict(w2, second={"kind": "image", "svc": "sd55pro"})]}):
         try:
             server.check_workflows(bad)
         except ValueError:

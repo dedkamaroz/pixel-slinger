@@ -36,10 +36,12 @@ const wire={...state}; pro.shape(wire);
 assert.strictEqual(wire.contents[0].parts[0].text,expected);
 for (const key of ["time_of_day","location","expression","wardrobe"]) assert(!(key in wire));
 assert.strictEqual(wire.generationConfig.candidateCount,1);
-// Prompt variables now ride on Nano Banana Pro plus both Seedream models, FLUX.1 Kontext,
-// and all three Qwen-Image models. Every other service must stay free of them.
-// Every image model with a prompt carries the variables; video models do not.
-const VAR_MODELS=["nb21","nb2lite","nbpro","nb","sd55pro","sd5pro","seedream5edit","flux3edit","fiboexpand","bflkontext","bflexpand","qwenimg30pro","qwenimg21pro","qwenimg21turbo"];
+// Every non-expand image model with a prompt carries the variables; image expand/outpaint
+// models and video models must stay free of them.
+const VAR_MODELS=["nb21","nb2lite","nbpro","nb","sd55pro","sd5pro","seedream5edit","flux3edit","bflkontext","qwenimg30pro","qwenimg21pro","qwenimg21turbo"];
+for (const id of ["fiboexpand","fluxoutpaint","bflexpand"]) {
+  assert(!VAR_MODELS.includes(id),`${id} is an expand/outpaint model and must not carry prompt variables`);
+}
 for (const id of VAR_MODELS) {
   const svc=SERVICES[id];
   assert(svc,`${id} missing`);
