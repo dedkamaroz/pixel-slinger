@@ -67,7 +67,7 @@
   /* second plane: the console toggle takes the right edge, the nav centres in what is left */
   .hdr-bar { display: flex; align-items: stretch; height: 96px; padding: 0 clamp(14px,3vw,32px);
              border-top: 1px solid var(--line); }
-  .hdr-bar nav { flex: 1; justify-content: center; gap: clamp(20px,6vw,90px); }
+  .hdr-bar nav { flex: 1; justify-content: center; gap: clamp(10px,3vw,54px); }
   .hdr-bar .tog { flex: none; align-self: center; margin-left: 24px; }
   .brand { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
   .brand a { font-size: 21px; font-weight: 700; letter-spacing: -.5px; white-space: nowrap;
@@ -102,7 +102,7 @@
   /* ---------- guarded-switch nav ---------- */
   nav { display: flex; align-items: stretch; height: 100%; gap: 2px; }
   .nav-item { position: relative; display: flex; align-items: stretch; }
-  .nb { display: flex; align-items: center; gap: 14px; height: 100%; padding: 0 16px;
+  .nb { display: flex; align-items: center; gap: 12px; height: 100%; padding: 0 12px;
         background: none; border: 0; cursor: pointer; font: inherit;
         -webkit-tap-highlight-color: transparent; }
   .nb-txt { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; }
@@ -478,6 +478,63 @@
               background: rgba(5,6,7,.9); backdrop-filter: blur(3px); }
   .lightbox img, .lightbox video { max-width: 92vw; max-height: 92vh;
     box-shadow: 0 0 0 1px rgba(75,156,226,.3), 0 30px 80px rgba(0,0,0,.85); }
+  /* ---------- tools tab ---------- */
+  .tool-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+              gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-top: 0;
+              background: rgba(16,19,21,.9); margin-bottom: 14px; }
+  .tool-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+  .tool-item { border: 1px solid var(--line); background: rgba(20,23,26,.88); margin-bottom: 14px; }
+  .tool-item.row-img { border-left: 3px solid var(--hot); }
+  .tool-item.row-vid { border-left: 3px solid var(--blue); }
+  .tool-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+               padding: 9px 12px; background: #0E1113; border-bottom: 1px solid var(--line-soft); }
+  .tool-head .tool-model { font-family: var(--disp); font-weight: 700; font-size: 14px;
+                           letter-spacing: .12em; color: var(--text); }
+  .tool-head .tool-dir { margin-left: auto; font-size: 12px; color: var(--muted);
+                         word-break: break-all; }
+  .tool-row { display: grid; grid-template-columns: 92px minmax(200px, 1fr) auto;
+              gap: 12px; align-items: start; padding: 10px 12px;
+              border-bottom: 1px solid var(--line-soft); }
+  .tool-row:last-child { border-bottom: 0; }
+  @media (max-width: 1100px) { .tool-row { grid-template-columns: 92px 1fr; }
+    .tool-acts { grid-column: 1 / -1; } }
+  .tool-row.is-removed { opacity: .68; background: rgba(14,17,19,.55); }
+  .thumb-miss { width: 84px; height: 56px; display: flex; align-items: center; justify-content: center;
+                text-align: center; font-size: 10px; letter-spacing: .12em; text-transform: uppercase;
+                color: var(--armed); background: #0A0C0D; border: 1px dashed rgba(211,56,28,.5); }
+  button.thumb-btn { padding: 0; border: 0; background: none; clip-path: none; display: block;
+                     cursor: zoom-in; text-transform: none; letter-spacing: normal; }
+  button.thumb-btn:hover { background: none; }
+  button.thumb-btn:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px; }
+  .tool-meta { min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+  .tool-tags { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tool-stage { padding: 2px 7px; font-size: 11px; font-weight: 700; letter-spacing: .12em;
+                text-transform: uppercase; background: rgba(75,156,226,.15); color: var(--blue);
+                border: 1px solid rgba(75,156,226,.35); }
+  .tool-stage.orig { background: rgba(240,115,31,.15); color: var(--hot);
+                     border-color: rgba(240,115,31,.35); }
+  .tool-stage.manual { background: rgba(63,191,106,.14); color: var(--good);
+                       border-color: rgba(63,191,106,.35); }
+  .tool-stage.warn { background: rgba(184,160,58,.15); color: var(--warning);
+                     border-color: rgba(184,160,58,.4); }
+  .tool-fname { font-family: var(--mono); font-size: 13.5px; color: var(--text);
+                word-break: break-all; }
+  .tool-from { font-size: 11.5px; color: var(--muted); }
+  .tool-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .tool-acts select { width: auto; min-width: 170px; max-width: 240px; padding: 6px 8px; font-size: 13px; }
+  .tool-acts button { padding: 6px 11px; font-size: 12px; }
+  .tool-res { margin-top: 4px; display: flex; flex-direction: column; gap: 6px; }
+  .tool-ai, .tool-face { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+                         padding: 6px 9px; font-size: 12.5px; background: #0C0F11;
+                         border: 1px solid var(--line); }
+  .tool-ai.pass, .tool-face.pass { border-color: rgba(63,191,106,.45); }
+  .tool-ai.fail, .tool-face.fail { border-color: rgba(211,56,28,.55); }
+  .tool-metric { color: #AEB7BF; }
+  .tool-metric.over { color: #FF7866; font-weight: 700; }
+  .tool-err { padding: 7px 10px; font-size: 12.5px; color: #FFB4A8;
+              background: rgba(211,56,28,.16); border: 1px solid var(--armed);
+              word-break: break-word; }
+  .tool-err b { color: #FF6B57; letter-spacing: .12em; margin-right: 6px; }
   .hide { display: none !important; }
 </style>
 </head>
@@ -635,6 +692,9 @@ function renderPgConsole(){
 
 new EventSource("/events").onmessage = e => {
   const ev = JSON.parse(e.data);
+  if (ev.meta && ev.meta.pgStep && typeof mediaApplyPgStep === "function") mediaApplyPgStep(ev.meta.pgStep);
+  if (ev.meta && ev.meta.pgRemoved && typeof mediaApplyPgRemoved === "function") mediaApplyPgRemoved(ev.meta.pgRemoved);
+  if (ev.meta && ev.meta.toolRun && typeof mediaHandleToolRun === "function") mediaHandleToolRun(ev.meta.toolRun);
   if (ev.meta && ev.meta.pgEnd) pgEnd(ev.meta.pgEnd);
   if (ev.meta && ev.meta.postgen){                       // post-gen -> its own console only
     pgConsoleAppend(ev);
@@ -682,6 +742,7 @@ let JOB_SEQ = 0;
 let CUR_PROVIDER = null;   // provider of the on-screen tab - opening it acks that provider's error
 let CUR_KIND = "image";    // image|video of the on-screen tab, from its nav group
 let GALLERY_OPEN = false;
+let TOOLS_OPEN = false;
 
 /* JOBTEST-START - pure, offline-testable (test_job_status.js) */
 // Which provider (and key-badge id) a service posts to, or null.
@@ -816,6 +877,7 @@ function pgReconcile(live){
   const on = new Set(live);
   JOBS.forEach(j => j.pgRuns && [...j.pgRuns].forEach(id => { if (!on.has(id)) j.pgRuns.delete(id); }));
   PG_ENDED.clear();
+  if (typeof mediaPgReconcile === "function") mediaPgReconcile(on);
 }
 function pgTrack(job, ids){
   if (!job || !Array.isArray(ids)) return;
@@ -827,11 +889,13 @@ function pgEnd(id){
   const job = JOBS.find(j => j.pgRuns && j.pgRuns.delete(id));
   if (!job) PG_ENDED.add(id);
   applyBadgeStates();
+  if (typeof mediaPgEnd === "function") mediaPgEnd(id);
 }
 
 /* ---------- config ---------- */
 let CFG_ERR = "";       // last config.json error reported, so the poll logs it once
 let AI_ERR = "";        // same one-shot rule for the AI detector repo being misconfigured
+let TOOLS_CFG_SIG = ""; // tracks config changes that affect the Tools tab
 async function refreshConfig(){
   CFG = await (await fetch("/api/config")).json();
   const t = document.getElementById("b-tun"),
@@ -866,6 +930,12 @@ async function refreshConfig(){
   // refreshConfig owns each key badge's text and base colour; re-overlay any live job tint
   // it just cleared off.
   applyBadgeStates();
+  const tSig = JSON.stringify([CFG.postgenVideo || [], CFG.postgenImage || [],
+                               CFG.aiPath || "", !!CFG.aiReady, CFG.aiError || ""]);
+  if (tSig !== TOOLS_CFG_SIG){
+    TOOLS_CFG_SIG = tSig;
+    if (TOOLS_OPEN && typeof renderTools === "function") renderTools();
+  }
 }
 refreshConfig(); setInterval(refreshConfig, 5000);
 
@@ -2318,19 +2388,20 @@ const PUBLISHERS = {
 
 /* ---------- guarded-switch nav ---------- */
 const GROUPS = [
-  { label:"IMAGE EDITORS", code:"CH-01", tag:"INDEX / 01", items:[
+  { label:"IMAGE", code:"CH-01", tag:"INDEX / 01", items:[
       ["pubGoogleImage","Google Gemini Images"],
       ["pubQwenImage","QwenCloud Qwen-Image"],
       ["pubBytedance","Bytedance"],
       ["pubFalImage","fal.ai"],
       ["pubBriaImage","bria.ai"],
       ["pubBflImage","bfl.ai"] ] },
-  { label:"VIDEO GENERATORS", code:"CH-02", tag:"INDEX / 02", items:[
+  { label:"VIDEO", code:"CH-02", tag:"INDEX / 02", items:[
       ["pubQwenVideo","QwenCloud Wan-Video"], ["pubGoogle","Google (Omni)"],
       ["pubKling","Kling AI"], ["pubSeedance","BytePlus Seedance"], ["pubFal","fal.ai"] ] },
   // no items = no panel, the switch just latches and renders
   { label:"GALLERY", code:"CH-03", tag:"", items:[], page:"gallery" },
-  { label:"CONFIGURATION", code:"CH-04", tag:"", items:[], page:"config" }
+  { label:"TOOLS", code:"CH-04", tag:"", items:[], page:"tools" },
+  { label:"CONFIG", code:"CH-05", tag:"", items:[], page:"config" }
 ];
 
 const SWITCH = `<span class="sw">
@@ -2441,9 +2512,10 @@ function render(id){
   CUR_KIND = g0 && /VIDEO/.test(g0.label) ? "video" : "image";
   CUR_PROVIDER = null;
   GALLERY_OPEN = id === "gallery";
-  // The save-folder and post-gen pickers are unused on the Gallery and Configuration tabs - hide
+  TOOLS_OPEN = id === "tools";
+  // The save-folder and post-gen pickers are unused on the Gallery, Tools and Config tabs - hide
   // the whole strip there, keep it on every generation tab where it is set each time.
-  const strip = GALLERY_OPEN || id === "config" ? "none" : "";
+  const strip = GALLERY_OPEN || TOOLS_OPEN || id === "config" ? "none" : "";
   document.getElementById("row-savefolder").style.display = strip;
   document.getElementById("row-postgen").style.display = strip;
   pgShow(id);
@@ -2454,6 +2526,7 @@ function render(id){
   if (PUBLISHERS[id]) renderPublisher(id);
   else if (SERVICES[id]) renderService(id);
   else if (id==="gallery") renderGallery();
+  else if (id==="tools") renderTools();
   else if (id==="config") renderConfig();
 }
 
@@ -3184,6 +3257,8 @@ async function queueRun(svc, state, {send, status, out, video, pg, onSaved}){
     if (attempt > 1 && seeded?.seed != null && seeded.seed !== "" && Number(seeded.seed) >= 0)
       seeded.seed = (Number(seeded.seed) + attempt - 1) % 2147483648;
     const job = run.job ||= jobStart(svc, status, run.pg, run.video ? "video" : "image");
+    if (job && !job.sourceImage && typeof firstImageInput === "function")
+      job.sourceImage = firstImageInput(svc, form) || null;
     const abbr = outAbbr(svc, form), input = inputName(svc, form);
     const finish = (urls, id, onAccept) => finishImageAttempt(urls, id, {
       run, attempt, status, out, abbr, input, job, onAccept,
@@ -3638,7 +3713,7 @@ function firstImageInput(svc, form){
 
 async function finishImageAttempt(urls, id, { run, attempt, status, out, abbr, input, job, onAccept, retry, store }){
   if (run.loop) return finishLoopAttempt(urls, id, { run, attempt, status, out, abbr, input, job, onAccept, retry, store });
-  let paths;
+  let paths, pgIds;
   if (run.faceGate){
     status.textContent = `checking face likeness (${attempt}/${FACE_TRIES})...`;
     const r = await post("/api/save", { urls, abbr, input, dir:run.dir, scripts:run.scripts,
@@ -3648,6 +3723,7 @@ async function finishImageAttempt(urls, id, { run, attempt, status, out, abbr, i
       return retry();
     }
     paths = r.paths;
+    pgIds = r.pg;
     pgTrack(job, r.pg);
     if (paths?.length !== urls.length){
       status.className = "note bad";
@@ -3661,7 +3737,7 @@ async function finishImageAttempt(urls, id, { run, attempt, status, out, abbr, i
   onAccept?.();
   for (const [i, u] of urls.entries()){
     const url = !paths && store ? await store(u) : u;
-    showResult(out, url, id, abbr, input, {job, savedPath:paths?.[i], onSaved:run.onSaved});
+    showResult(out, url, id, abbr, input, {job, savedPath:paths?.[i], pgId:pgIds?.[i], onSaved:run.onSaved});
   }
   status.textContent = `${id} :: DONE (${urls.length})`;
 }
@@ -3705,7 +3781,9 @@ async function finishLoopAttempt(urls, id, { run, attempt, status, out, abbr, in
     run.stagings.splice(run.stagings.indexOf(owner), 1);
     await cleanup(true);                    // a keeper is out; every other candidate goes
     loopLine("sys", `AI loop: kept ${fname(r.path)}${after ? ` [${after}]` : ""}`);
-    showResult(out, urls[0], id, abbr, input, { job, savedPath:r.path, onSaved:run.onSaved });
+    const stage = after ? `AI loop · ${after}` : "Original (AI loop)";
+    showResult(out, urls[0], id, abbr, input, { job, savedPath:r.path, stage,
+      aiCheck: run.lastChecks?.[path] || null, onSaved:run.onSaved });
     status.textContent = `${id} :: DONE (AI loop)`;
     renderJobsUI();
   };
@@ -3715,6 +3793,11 @@ async function finishLoopAttempt(urls, id, { run, attempt, status, out, abbr, in
     if (r.error){
       loopLine("err", `AI check ${fname(path)}: ${r.error}`);
       return null;                      // an errored check is not a pass, but it still cannot keep the image
+    }
+    if (r.scores){
+      run.lastChecks = run.lastChecks || {};
+      run.lastChecks[path] = { status:"done", scores:r.scores, pass:!!r.pass, ratio:r.ratio,
+        thresholds:run.aiCheck, checkedAt:new Date() };
     }
     if (!run.best || r.ratio < run.best.ratio) run.best = { path, after, ratio:r.ratio };
     return r;
@@ -3881,20 +3964,35 @@ function showResult(el, url, id, abbr, input, opts={}){
     b.disabled = true; b.textContent = "Saving...";
     const [scripts, chain] = opts.job?.pg?.[isVid] || [postGen(isVid), pgChain(isVid)];
     if (srcDir && !scripts.length){
-      try { b.title = await srcSave(url, abbr, isVid, input); b.textContent = "Saved"; saved(b.title); }
+      try {
+        b.title = await srcSave(url, abbr, isVid, input); b.textContent = "Saved";
+        if (typeof mediaRegister === "function")
+          mediaRegister({ job:opts.job, isVid, path:null, displayPath:b.title, previewUrl:preview,
+            abbr, pgIds:[], browserOnly:true });
+        saved(b.title);
+      }
       catch(e){ b.textContent = "Retry save"; local("err", "save failed: " + e.message); }
       b.disabled = false;
       return;
     }
     const r = await post("/api/save", { url, dir: outDir(), abbr, input, scripts, chain });
     b.disabled = false;
-    if (r.path){ b.textContent = "Saved"; b.title = r.path; pgTrack(opts.job, r.pg); saved(r.path); }
+    if (r.path){
+      b.textContent = "Saved"; b.title = r.path; pgTrack(opts.job, r.pg);
+      if (typeof mediaRegister === "function")
+        mediaRegister({ job:opts.job, isVid, path:r.path, previewUrl:preview, abbr, pgIds:r.pg || [] });
+      saved(r.path);
+    }
     else { b.textContent = "Retry save"; local("err", "save failed: " + (r.error||"?")); }
   };
   c.appendChild(b);
   el.prepend(c);
   if (opts.savedPath){
     b.textContent = "Saved"; b.title = opts.savedPath; b.disabled = true;
+    if (typeof mediaRegister === "function")
+      mediaRegister({ job:opts.job, isVid, path:opts.savedPath, previewUrl:preview, abbr,
+        pgIds:opts.pgId ? [opts.pgId] : [], stage:opts.stage || "Original",
+        initialAiCheck:opts.aiCheck || null });
     saved(opts.savedPath);
     return;
   }
@@ -3950,6 +4048,702 @@ function renderHistory(){
     }
     tb.appendChild(tr);
   });
+}
+
+/* ---------- tools ---------- */
+// Run any configured post-gen script (or manual AI check) on any image/video generated
+// during this session - from the original model output, any intermediate post-gen step,
+// a finished chain output, or a previous manual tool run. Files stay in their original
+// output folder; no separate storage is created.
+let TOOLS_FILTER = "all";
+
+/* TOOLSTEST-START - pure state + actions, offline-testable (test_tools_client.js) */
+const MEDIA = [];
+let MEDIA_SEQ = 0;
+let FILE_SEQ = 0;
+const PG_STEP_BUF = {};   // pgId -> [stepEvent] arriving before /api/save returns (bounded)
+const PG_REM_BUF = {};    // pgId -> [removedEvent] arriving before /api/save returns (bounded)
+const PG_TO_MEDIA = {};   // pgId -> { item, rootFile } (released once run finishes)
+const PG_MEDIA_ENDED = new Set(); // independent of PG_ENDED so pgTrack() cannot consume early pgEnd
+const TOOL_RUNS_UI = {};  // runId -> { item, file, label, scriptKey }
+const TOOL_RUN_BUF = {};  // runId -> toolRun event arriving before /api/tools/run-script returns
+const TOOL_RUN_DONE = new Set();  // completed runIds to ignore late duplicate SSE events
+const TOOL_POLLING = new Set();
+const PG_POLLING = new Set();
+
+function capMap(obj, max = 200){
+  const keys = Object.keys(obj);
+  for (let i = 0; i < keys.length - max; i++) delete obj[keys[i]];
+}
+function capSet(set, max = 500){
+  while (set.size > max) set.delete(set.values().next().value);
+}
+
+const normPath = p => String(p || "").replace(/\//g, "\\").toLowerCase();
+function folderOf(p){
+  const s = String(p || "");
+  const i = Math.max(s.lastIndexOf("\\"), s.lastIndexOf("/"));
+  return i > 0 ? s.slice(0, i) : "";
+}
+const toolFileUrl = (p, rev = 1) =>
+  "/api/tools/file?path=" + encodeURIComponent(p) + "&k=" + encodeURIComponent(LOCAL_TOKEN)
+  + (rev > 1 ? "&v=" + rev : "");
+const toolScriptsFor = kind => kind === "video" ? (CFG.postgenVideo || []) : (CFG.postgenImage || []);
+
+function markFileMutated(file){
+  file.rev += 1;
+  if (file.aiCheck) file.aiCheck.stale = true;
+  if (file.faceResult) file.faceResult.stale = true;
+}
+
+function setFileError(file, msg){
+  file.lastError = msg || "";
+  file.errorAnnounced = false;
+}
+
+function makeFileNode(opts){
+  const p = opts.path || null;
+  return {
+    id: "f" + (++FILE_SEQ),
+    path: p,
+    displayPath: opts.displayPath || p || "",
+    name: fname(p || opts.displayPath || "file"),
+    previewUrl: opts.previewUrl || null,
+    stage: opts.stage || "Original",
+    stageKind: opts.stageKind || "orig",   // orig | postgen | manual
+    parentName: opts.parentName || null,
+    scriptKey: opts.scriptKey || null,
+    scriptLabel: opts.scriptLabel || null,
+    inPlaceTags: [],
+    removed: false,
+    removedReason: "",
+    missing: false,
+    browserOnly: !!opts.browserOnly,
+    rev: 1,
+    selectedScript: "",
+    runningScripts: [],
+    aiChecking: false,
+    aiCheck: opts.initialAiCheck || null,
+    faceResult: null,
+    lastError: "",
+    errorAnnounced: false,
+  };
+}
+
+function mediaRegister({ job, isVid, path, displayPath, previewUrl, abbr, pgIds, stage, initialAiCheck, browserOnly }){
+  const rootFile = makeFileNode({
+    path, displayPath, previewUrl,
+    stage: stage || "Original",
+    stageKind: "orig",
+    initialAiCheck,
+    browserOnly,
+  });
+  const item = {
+    id: "m" + (++MEDIA_SEQ),
+    jobId: job?.id || null,
+    kind: isVid ? "video" : "image",
+    model: job?.model || abbr || "?",
+    sourceImage: job?.sourceImage || null,
+    dir: folderOf(path || displayPath || ""),
+    createdAt: new Date(),
+    pgIds: new Set(),
+    appliedSteps: new Set(),
+    files: [rootFile],
+  };
+  MEDIA.push(item);
+  (pgIds || []).forEach(pgId => {
+    PG_TO_MEDIA[pgId] = { item, rootFile };
+    const alreadyEnded = PG_MEDIA_ENDED.delete(pgId);
+    if (!alreadyEnded) item.pgIds.add(pgId);
+    if (PG_STEP_BUF[pgId]){
+      const steps = PG_STEP_BUF[pgId]; delete PG_STEP_BUF[pgId];
+      steps.forEach(s => mediaApplyPgStep(s));
+    }
+    if (PG_REM_BUF[pgId]){
+      const rems = PG_REM_BUF[pgId]; delete PG_REM_BUF[pgId];
+      rems.forEach(r => mediaApplyPgRemoved(r));
+    }
+    if (alreadyEnded) delete PG_TO_MEDIA[pgId];
+  });
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+  return item;
+}
+
+function mediaApplyPgStep(step){
+  if (!step || !step.pg) return;
+  const link = PG_TO_MEDIA[step.pg];
+  if (!link){
+    (PG_STEP_BUF[step.pg] = PG_STEP_BUF[step.pg] || []).push(step);
+    capMap(PG_STEP_BUF);
+    return;
+  }
+  const { item, rootFile } = link;
+  const stepUid = `${step.pg}:${step.step}`;
+  if (item.appliedSteps.has(stepUid)) return;
+  item.appliedSteps.add(stepUid);
+  const parent = item.files.find(f => f.path && normPath(f.path) === normPath(step.input)) || rootFile;
+  if (step.inPlace){
+    parent.inPlaceTags.push(step.label);
+    markFileMutated(parent);
+  } else if (step.output){
+    const stage = step.chain ? `Chain ${step.step} · ${step.label}` : `Post-gen · ${step.label}`;
+    const parentName = parent.stage === "Original" ? "Original" : parent.name;
+    const existing = item.files.find(f => f.path && normPath(f.path) === normPath(step.output));
+    if (existing){
+      existing.stage = stage; existing.stageKind = "postgen"; existing.parentName = parentName;
+      existing.removed = false; existing.removedReason = ""; existing.missing = false;
+      markFileMutated(existing);
+    } else {
+      item.files.push(makeFileNode({
+        path: step.output, stage, stageKind: "postgen", parentName,
+        scriptKey: step.scriptKey, scriptLabel: step.label,
+      }));
+    }
+  }
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+}
+
+function mediaApplyPgRemoved(rem){
+  if (!rem || !rem.pg || !rem.path) return;
+  const link = PG_TO_MEDIA[rem.pg];
+  if (!link){
+    (PG_REM_BUF[rem.pg] = PG_REM_BUF[rem.pg] || []).push(rem);
+    capMap(PG_REM_BUF);
+    return;
+  }
+  const f = link.item.files.find(x => x.path && normPath(x.path) === normPath(rem.path));
+  if (f){
+    f.removed = true;
+    f.removedReason = "removed by chain cleanup";
+  }
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+}
+
+function mediaPgEnd(id){
+  let matched = false;
+  MEDIA.forEach(item => { if (item.pgIds.delete(id)) matched = true; });
+  if (PG_TO_MEDIA[id]){
+    delete PG_TO_MEDIA[id];
+    matched = true;
+  }
+  if (!matched){
+    PG_MEDIA_ENDED.add(id);
+    capSet(PG_MEDIA_ENDED);
+  }
+  if (matched && typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+}
+
+function mediaPgReconcile(liveSet){
+  PG_MEDIA_ENDED.clear();
+  // Recover any missed pgStep/pgRemoved events for post-gen runs that finished while SSE dropped.
+  MEDIA.forEach(item => {
+    [...item.pgIds].forEach(pgId => {
+      if (liveSet.has(pgId) || PG_POLLING.has(pgId)) return;
+      PG_POLLING.add(pgId);
+      fetch("/api/tools/pg-status?id=" + encodeURIComponent(pgId),
+            { headers: { "X-Local-Token": LOCAL_TOKEN } })
+        .then(async r => ({ ok: r.ok, body: await r.json().catch(() => null) }))
+        .then(({ ok, body }) => {
+          if (ok && body){
+            (body.steps || []).forEach(s => mediaApplyPgStep(s));
+            (body.removed || []).forEach(rem => mediaApplyPgRemoved(rem));
+          }
+          item.pgIds.delete(pgId);
+          delete PG_TO_MEDIA[pgId];
+          if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+        })
+        .catch(() => {
+          item.pgIds.delete(pgId);
+          delete PG_TO_MEDIA[pgId];
+          if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+        })
+        .finally(() => PG_POLLING.delete(pgId));
+    });
+  });
+  // Reconcile manual tool runs no longer active on the server; treat 404/expired as terminal.
+  Object.keys(TOOL_RUNS_UI).forEach(runId => {
+    if (liveSet.has(runId) || TOOL_POLLING.has(runId)) return;
+    TOOL_POLLING.add(runId);
+    fetch("/api/tools/run-status?id=" + encodeURIComponent(runId),
+          { headers: { "X-Local-Token": LOCAL_TOKEN } })
+      .then(async r => ({ ok: r.ok, status: r.status, body: await r.json().catch(() => null) }))
+      .then(({ ok, status, body }) => {
+        if (!ok){
+          mediaHandleToolRun({
+            runId, status: "done", ok: false,
+            error: (body && body.error) || `Script run status lost (HTTP ${status} - server restarted or run expired)`,
+          });
+        } else if (body && body.status === "done"){
+          mediaHandleToolRun(body);
+        }
+      })
+      .catch(() => {})
+      .finally(() => TOOL_POLLING.delete(runId));
+  });
+}
+
+function mediaHandleToolRun(res){
+  if (!res || !res.runId) return;
+  if (TOOL_RUN_DONE.has(res.runId)) return;
+  const entry = TOOL_RUNS_UI[res.runId];
+  if (!entry){
+    TOOL_RUN_BUF[res.runId] = res;
+    capMap(TOOL_RUN_BUF);
+    return;
+  }
+  delete TOOL_RUNS_UI[res.runId];
+  delete TOOL_RUN_BUF[res.runId];
+  TOOL_RUN_DONE.add(res.runId);
+  capSet(TOOL_RUN_DONE);
+  const { item, file } = entry;
+  file.runningScripts = file.runningScripts.filter(x => x.runId !== res.runId);
+  if (!res.ok){
+    setFileError(file, res.error || `${res.label || "script"} failed`);
+    if (/file not found/i.test(file.lastError)) file.missing = true;
+  } else if (res.faceCheck){
+    setFileError(file, "");
+    file.faceResult = { verdict: res.verdict, detail: res.detail || "",
+      label: res.label || "compare_faces", stale: false };
+  } else if (res.inPlace){
+    setFileError(file, "");
+    file.inPlaceTags.push(res.label || "script");
+    markFileMutated(file);
+  } else if (res.output){
+    setFileError(file, "");
+    const stage = `Tools · ${res.label || "script"}`;
+    const parentName = file.stage === "Original" ? "Original" : file.name;
+    const existing = item.files.find(f => f.path && normPath(f.path) === normPath(res.output));
+    if (existing){
+      existing.stage = stage; existing.stageKind = "manual"; existing.parentName = parentName;
+      existing.removed = false; existing.removedReason = ""; existing.missing = false;
+      markFileMutated(existing);
+    } else {
+      item.files.push(makeFileNode({
+        path: res.output, stage, stageKind: "manual", parentName,
+        scriptKey: res.scriptKey, scriptLabel: res.label,
+      }));
+    }
+  }
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+}
+
+async function runToolScript(item, file){
+  setFileError(file, "");
+  if (file.removed){
+    setFileError(file, `File not found: ${file.path || file.name} (${file.removedReason || "removed by chain cleanup"})`);
+    local("err", `Tools: ${file.lastError}`);
+    if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+    return;
+  }
+  if (file.browserOnly || !file.path){
+    setFileError(file, "File path unavailable: saved via browser Source folder. "
+      + "Type the folder path in Save folder to run Tools scripts on generated files.");
+    local("err", `Tools: ${file.lastError}`);
+    if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+    return;
+  }
+  const key = file.selectedScript;
+  const scripts = toolScriptsFor(item.kind);
+  const spec = scripts.find(s => s.key === key);
+  if (!spec){
+    setFileError(file, "Select a configured script first.");
+    if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+    return;
+  }
+  const tempId = "pending-" + Date.now();
+  file.runningScripts.push({ runId: tempId, label: spec.label });
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+  try {
+    const body = { path: file.path, key: spec.key };
+    if (item.sourceImage) body.sourceImage = item.sourceImage;
+    const r = await post("/api/tools/run-script", body);
+    file.runningScripts = file.runningScripts.filter(x => x.runId !== tempId);
+    if (r.error || !r.runId){
+      setFileError(file, r.error || "Failed to start script");
+      if (/file not found/i.test(file.lastError)) file.missing = true;
+      local("err", `Tools (${spec.label} on ${file.name}): ${file.lastError}`);
+    } else {
+      file.runningScripts.push({ runId: r.runId, label: r.label || spec.label });
+      TOOL_RUNS_UI[r.runId] = { item, file, label: r.label || spec.label, scriptKey: spec.key };
+      if (TOOL_RUN_BUF[r.runId]){
+        const early = TOOL_RUN_BUF[r.runId]; delete TOOL_RUN_BUF[r.runId];
+        mediaHandleToolRun(early);
+      }
+    }
+  } catch(e){
+    file.runningScripts = file.runningScripts.filter(x => x.runId !== tempId);
+    setFileError(file, e.message || String(e));
+    local("err", `Tools (${spec.label} on ${file.name}): ${file.lastError}`);
+  }
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+}
+
+async function runToolAiCheck(item, file){
+  setFileError(file, "");
+  if (file.removed){
+    setFileError(file, `File not found: ${file.path || file.name} (${file.removedReason || "removed by chain cleanup"})`);
+    local("err", `Tools AI check: ${file.lastError}`);
+    if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+    return;
+  }
+  if (file.browserOnly || !file.path){
+    setFileError(file, "File path unavailable: saved via browser Source folder. "
+      + "Type the folder path in Save folder to run AI check on generated files.");
+    local("err", `Tools AI check: ${file.lastError}`);
+    if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+    return;
+  }
+  if (item.kind !== "image"){
+    setFileError(file, "AI check supports image files only.");
+    if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+    return;
+  }
+  const startRev = file.rev;
+  file.aiChecking = true;
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+  try {
+    const r = await post("/api/tools/ai-check", { path: file.path });
+    if (r.error){
+      setFileError(file, r.error);
+      if (/file not found/i.test(file.lastError)) file.missing = true;
+      local("err", `AI check (${file.name}): ${file.lastError}`);
+    } else {
+      file.aiCheck = {
+        status: "done",
+        scores: r.scores,
+        pass: !!r.pass,
+        ratio: r.ratio,
+        thresholds: r.thresholds || CFG.aiCheck || { resemble: 0.5, hiveAi: 0.5, hiveDf: 0.5 },
+        stale: file.rev !== startRev,
+        checkedAt: new Date(),
+      };
+    }
+  } catch(e){
+    setFileError(file, e.message || String(e));
+    local("err", `AI check (${file.name}): ${file.lastError}`);
+  } finally {
+    file.aiChecking = false;
+  }
+  if (typeof TOOLS_OPEN !== "undefined" && TOOLS_OPEN && typeof renderTools === "function") renderTools();
+}
+/* TOOLSTEST-END */
+
+function renderTools(){
+  const prevScroll = pane.scrollTop;
+  const focusKey = document.activeElement?.dataset?.toolCtrl || "";
+  pane.innerHTML = "";
+  const hdr = document.createElement("div");
+  hdr.className = "category";
+  hdr.textContent = "Session media tools";
+  pane.appendChild(hdr);
+
+  const imgCount = MEDIA.filter(m => m.kind === "image").length;
+  const vidCount = MEDIA.filter(m => m.kind === "video").length;
+  const imgScripts = CFG.postgenImage || [];
+  const vidScripts = CFG.postgenVideo || [];
+  const aiSummary = !CFG.aiPath ? "AI check off (set repo folder on Config)"
+    : CFG.aiError ? `AI check error: ${CFG.aiError}`
+    : "AI check ready";
+
+  const bar = document.createElement("div");
+  bar.className = "tool-bar";
+  const filters = document.createElement("div");
+  filters.className = "tool-filters";
+  [["all", `All (${MEDIA.length})`], ["image", `Images (${imgCount})`], ["video", `Videos (${vidCount})`]].forEach(([k, lbl])=>{
+    const c = document.createElement("button");
+    c.type = "button";
+    c.className = "chip" + (TOOLS_FILTER === k ? " on" : "");
+    c.setAttribute("aria-pressed", String(TOOLS_FILTER === k));
+    c.dataset.toolCtrl = "filter:" + k;
+    c.textContent = lbl;
+    c.onclick = ()=>{ TOOLS_FILTER = k; renderTools(); };
+    filters.appendChild(c);
+  });
+  const info = document.createElement("span");
+  info.className = "note" + (CFG.aiPath && CFG.aiError ? " bad" : "");
+  info.textContent = `${imgScripts.length} image script(s) · ${vidScripts.length} video script(s) · ${aiSummary}`;
+  bar.append(filters, info);
+  pane.appendChild(bar);
+
+  const list = MEDIA.slice().reverse().filter(m => TOOLS_FILTER === "all" || m.kind === TOOLS_FILTER);
+  if (!list.length){
+    const empty = document.createElement("div");
+    empty.className = "note";
+    empty.style.padding = "12px 4px";
+    empty.textContent = MEDIA.length
+      ? `No ${TOOLS_FILTER} items generated this session.`
+      : "No images or videos generated this session yet. Generate media on IMAGE or VIDEO and every file in its flow will appear here.";
+    pane.appendChild(empty);
+  } else {
+    list.forEach(item => {
+      const card = document.createElement("div");
+      card.className = "tool-item " + (item.kind === "video" ? "row-vid" : "row-img");
+
+      const head = document.createElement("div");
+      head.className = "tool-head";
+      const kindPill = document.createElement("span");
+      kindPill.className = "pill " + (item.kind === "video" ? "p-live" : "p-busy");
+      kindPill.textContent = item.kind.toUpperCase();
+      const modelEl = document.createElement("span");
+      modelEl.className = "tool-model";
+      modelEl.textContent = item.model;
+      const timeEl = document.createElement("span");
+      timeEl.className = "note";
+      timeEl.textContent = item.createdAt.toTimeString().slice(0, 8);
+      head.append(kindPill, modelEl, timeEl);
+      if (item.pgIds.size){
+        const live = document.createElement("span");
+        live.className = "pill p-live";
+        live.textContent = "Post-gen running...";
+        head.appendChild(live);
+      }
+      const dirEl = document.createElement("span");
+      dirEl.className = "tool-dir";
+      dirEl.textContent = item.dir || "outputs/";
+      dirEl.title = item.dir || "outputs/";
+      head.appendChild(dirEl);
+      card.appendChild(head);
+
+      const scripts = toolScriptsFor(item.kind);
+      const isVid = item.kind === "video";
+
+      item.files.forEach(file => {
+        const unavailable = file.removed || file.browserOnly;
+        const row = document.createElement("div");
+        row.className = "tool-row" + (file.removed ? " is-removed" : "");
+
+        // 1. Thumbnail cell (keyboard-operable button)
+        const thWrap = document.createElement("div");
+        const makeMissing = text => {
+          const d = document.createElement("div");
+          d.className = "thumb-miss";
+          d.textContent = text;
+          return d;
+        };
+        if (file.removed || file.missing){
+          thWrap.appendChild(makeMissing(file.removed ? "Removed" : "Not found"));
+        } else {
+          const src = file.path ? toolFileUrl(file.path, file.rev) : file.previewUrl;
+          if (src){
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "thumb-btn";
+            btn.setAttribute("aria-label", `Preview ${file.name}`);
+            btn.dataset.toolCtrl = "thumb:" + file.id;
+            btn.onclick = ()=> lightbox(src, isVid);
+            const m = document.createElement(isVid ? "video" : "img");
+            m.src = src; m.className = "thumb-m";
+            if (isVid){ m.muted = true; m.preload = "metadata"; m.setAttribute("aria-label", file.name); }
+            else { m.alt = ""; m.loading = "lazy"; }
+            m.onerror = ()=>{ thWrap.innerHTML = ""; thWrap.appendChild(makeMissing("Not found")); };
+            btn.appendChild(m);
+            thWrap.appendChild(btn);
+          } else {
+            thWrap.appendChild(makeMissing("No preview"));
+          }
+        }
+        row.appendChild(thWrap);
+
+        // 2. File & stage info + inline results/errors
+        const meta = document.createElement("div");
+        meta.className = "tool-meta";
+        const tags = document.createElement("div");
+        tags.className = "tool-tags";
+        const stg = document.createElement("span");
+        stg.className = "tool-stage" + (file.stageKind === "orig" ? " orig" : file.stageKind === "manual" ? " manual" : "");
+        stg.textContent = file.stage;
+        tags.appendChild(stg);
+        if (file.parentName){
+          const from = document.createElement("span");
+          from.className = "tool-from";
+          from.textContent = `← ${file.parentName}`;
+          tags.appendChild(from);
+        }
+        file.inPlaceTags.forEach(tag => {
+          const ip = document.createElement("span");
+          ip.className = "tool-stage manual";
+          ip.textContent = `+ ${tag} (in-place)`;
+          tags.appendChild(ip);
+        });
+        if (file.removed){
+          const rm = document.createElement("span");
+          rm.className = "tool-stage warn";
+          rm.textContent = file.removedReason || "removed";
+          tags.appendChild(rm);
+        }
+        if (file.browserOnly){
+          const br = document.createElement("span");
+          br.className = "tool-stage warn";
+          br.textContent = "browser source folder";
+          tags.appendChild(br);
+        }
+        const fn = document.createElement("div");
+        fn.className = "tool-fname";
+        fn.textContent = file.name;
+        fn.title = file.path || file.displayPath;
+        meta.append(tags, fn);
+
+        // Inline results & status directly against this media file
+        const resBox = document.createElement("div");
+        resBox.className = "tool-res";
+        file.runningScripts.forEach(rs => {
+          const p = document.createElement("span");
+          p.className = "pill p-live";
+          p.style.width = "fit-content";
+          p.textContent = `Running ${rs.label}...`;
+          resBox.appendChild(p);
+        });
+        if (file.aiChecking){
+          const p = document.createElement("span");
+          p.className = "pill p-busy";
+          p.style.width = "fit-content";
+          p.textContent = "Running AI check...";
+          resBox.appendChild(p);
+        }
+        if (file.aiCheck && file.aiCheck.status === "done"){
+          const ac = file.aiCheck, sc = ac.scores || {}, th = ac.thresholds || {};
+          const box = document.createElement("div");
+          box.className = "tool-ai " + (ac.pass ? "pass" : "fail");
+          const pill = document.createElement("span");
+          pill.className = "pill " + (ac.pass ? "p-done" : "p-err");
+          pill.textContent = ac.pass ? "AI CHECK PASS" : "AI CHECK FAIL";
+          box.appendChild(pill);
+          const metric = (text, over) => {
+            const sp = document.createElement("span");
+            sp.className = "tool-metric" + (over ? " over" : "");
+            sp.textContent = text;
+            return sp;
+          };
+          box.append(
+            metric(`Resemble: ${Number(sc.resemble).toFixed(3)} (${sc.label || "?"})`,
+                   th.resemble != null && sc.resemble > th.resemble),
+            metric(`Hive AI-gen: ${Number(sc.hiveAi).toFixed(3)}`,
+                   th.hiveAi != null && sc.hiveAi > th.hiveAi),
+            metric(`Hive deepfake: ${Number(sc.hiveDf).toFixed(3)}`,
+                   th.hiveDf != null && sc.hiveDf > th.hiveDf)
+          );
+          if (ac.stale){
+            const st = document.createElement("span");
+            st.className = "note warn";
+            st.textContent = "(checked before in-place edit)";
+            box.appendChild(st);
+          }
+          resBox.appendChild(box);
+        }
+        if (file.faceResult){
+          const fr = file.faceResult;
+          const box = document.createElement("div");
+          box.className = "tool-face " + (fr.verdict ? "pass" : "fail");
+          const pill = document.createElement("span");
+          pill.className = "pill " + (fr.verdict ? "p-done" : "p-err");
+          pill.textContent = fr.verdict ? "FACE MATCH" : "FACE MISMATCH";
+          const det = document.createElement("span");
+          det.className = "tool-metric";
+          det.textContent = fr.detail || (fr.verdict ? "likely same person" : "unlikely same person");
+          box.append(pill, det);
+          if (fr.stale){
+            const st = document.createElement("span");
+            st.className = "note warn";
+            st.textContent = "(checked before in-place edit)";
+            box.appendChild(st);
+          }
+          resBox.appendChild(box);
+        }
+        if (file.lastError){
+          const err = document.createElement("div");
+          err.className = "tool-err";
+          if (!file.errorAnnounced){
+            err.setAttribute("role", "alert");
+            file.errorAnnounced = true;
+          }
+          const b = document.createElement("b");
+          b.textContent = "ERROR";
+          err.append(b, document.createTextNode(file.lastError));
+          resBox.appendChild(err);
+        }
+        if (resBox.childElementCount) meta.appendChild(resBox);
+        row.appendChild(meta);
+
+        // 3. Actions cell (media-type scripts + Run + AI Check for images)
+        const acts = document.createElement("div");
+        acts.className = "tool-acts";
+        const sel = document.createElement("select");
+        sel.setAttribute("aria-label", `Script for ${file.name}`);
+        sel.dataset.toolCtrl = "sel:" + file.id;
+        const addOpt = (value, text) => {
+          const op = document.createElement("option");
+          op.value = value; op.textContent = text;
+          sel.appendChild(op);
+        };
+        if (!scripts.length){
+          addOpt("", `- no ${item.kind} scripts -`);
+          sel.disabled = true;
+          file.selectedScript = "";
+        } else {
+          if (!scripts.some(s => s.key === file.selectedScript))
+            file.selectedScript = scripts.length === 1 ? scripts[0].key : "";
+          if (scripts.length > 1) addOpt("", "- select script -");
+          scripts.forEach(s => addOpt(s.key, s.label));
+          sel.value = file.selectedScript;
+          sel.disabled = unavailable;
+        }
+        const runBtn = document.createElement("button");
+        runBtn.type = "button";
+        runBtn.dataset.toolCtrl = "run:" + file.id;
+        const updateRunLabel = () => {
+          const picked = scripts.find(s => s.key === file.selectedScript);
+          runBtn.setAttribute("aria-label", picked ? `Run ${picked.label} on ${file.name}` : `Run script on ${file.name}`);
+        };
+        runBtn.textContent = file.runningScripts.length ? "Running..." : "Run";
+        runBtn.disabled = unavailable || !scripts.length || !file.selectedScript || file.runningScripts.length > 0;
+        if (unavailable) runBtn.title = file.removed ? (file.removedReason || "File was removed")
+          : "Saved via browser Source folder; type a Save folder path to run scripts";
+        updateRunLabel();
+        sel.onchange = ()=>{
+          file.selectedScript = sel.value;
+          runBtn.disabled = unavailable || !sel.value || file.runningScripts.length > 0;
+          updateRunLabel();
+        };
+        runBtn.onclick = ()=> runToolScript(item, file);
+        acts.append(sel, runBtn);
+
+        if (!isVid && CFG.aiPath){
+          const aiBtn = document.createElement("button");
+          aiBtn.type = "button";
+          aiBtn.className = "ghost";
+          aiBtn.dataset.toolCtrl = "ai:" + file.id;
+          aiBtn.textContent = file.aiChecking ? "Checking..." : (file.aiCheck ? "Re-run AI Check" : "AI Check");
+          aiBtn.setAttribute("aria-label", `${file.aiCheck ? "Re-run" : "Run"} AI check on ${file.name}`);
+          aiBtn.disabled = unavailable || file.aiChecking || file.runningScripts.length > 0;
+          aiBtn.title = unavailable
+            ? (file.removed ? (file.removedReason || "File was removed")
+              : "Saved via browser Source folder; type a Save folder path to run AI check")
+            : "Run Resemble.ai + Hivedetect check on this image";
+          aiBtn.onclick = ()=> runToolAiCheck(item, file);
+          acts.appendChild(aiBtn);
+        }
+        row.appendChild(acts);
+        card.appendChild(row);
+      });
+
+      pane.appendChild(card);
+    });
+  }
+
+  const pgHdr = document.createElement("div");
+  pgHdr.className = "category";
+  pgHdr.style.marginTop = "18px";
+  pgHdr.textContent = "Post-gen console";
+  const pgBox = document.createElement("div");
+  pgBox.id = "pg-console";
+  pgBox.className = "pgcon";
+  pane.append(pgHdr, pgBox);
+  renderPgConsole();
+  pane.scrollTop = prevScroll;
+  if (focusKey){
+    const target = pane.querySelector(`[data-tool-ctrl="${CSS.escape(focusKey)}"]`);
+    if (target && !target.disabled) target.focus({ preventScroll: true });
+  }
 }
 
 /* ---------- configuration ---------- */
@@ -4152,13 +4946,30 @@ async function renderWorkflowsCfg(host){
   draw();
 }
 
-// A finished result at full size. Click anywhere to dismiss.
+// A finished result at full size. Click backdrop or press Escape to dismiss.
 function lightbox(url, isVid){
-  const ov = document.createElement("div"); ov.className = "lightbox";
-  ov.innerHTML = isVid ? `<video src="${esc(url)}" controls autoplay></video>`
-                       : `<img src="${esc(url)}" alt="result preview">`;
-  ov.onclick = ()=> ov.remove();
+  const prevFocus = document.activeElement;
+  const ov = document.createElement("div");
+  ov.className = "lightbox";
+  ov.setAttribute("role", "dialog");
+  ov.setAttribute("aria-modal", "true");
+  ov.setAttribute("aria-label", "Media preview");
+  ov.tabIndex = -1;
+  const media = document.createElement(isVid ? "video" : "img");
+  media.src = url;
+  if (isVid){ media.controls = true; media.autoplay = true; }
+  else media.alt = "result preview";
+  ov.appendChild(media);
+  const close = ()=>{
+    document.removeEventListener("keydown", onKey);
+    ov.remove();
+    if (prevFocus && typeof prevFocus.focus === "function") prevFocus.focus();
+  };
+  const onKey = e =>{ if (e.key === "Escape"){ e.preventDefault(); close(); } };
+  ov.onclick = e =>{ if (e.target === ov || !isVid) close(); };
+  document.addEventListener("keydown", onKey);
   document.body.appendChild(ov);
+  ov.focus();
 }
 
 (async ()=>{

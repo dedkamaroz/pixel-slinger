@@ -291,6 +291,7 @@ def main():
     check_run_script_streams()
     check_chain()
     check_chain_keep()
+    check_parallel_video_and_serial_image()
     check_face_gate()
     check_face_batch_arguments()
     print("ok")
@@ -383,6 +384,143 @@ def check_face_batch_arguments():
             batch.write_text(checks + f"echo Estimated Toolpie-style score: 81.9/100 - {verdict} same person\n"
                              f"exit /b {rc}\n")
             assert server.compare_faces(f'"{batch}"', source, output) is expected
+
+
+def check_parallel_video_and_serial_image():
+    """Video post-gen scripts for different generations run in parallel in the same folder
+    with accurate output attribution (even with prefix-overlapping stems and in-place steps),
+    while scripts on the same video file and all image scripts remain serialized."""
+    import threading
+    import time
+
+    cfg = {
+        "variables": {},
+        "scripts": {
+            "POSTVIDGEN_1": '"dm1.bat"',
+            "POSTVIDGEN_2": '"s2.bat"',
+            "POSTIMGGEN_1": '"img1.bat"',
+        },
+        "chainKeep": {"video": "last", "image": "all"},
+    }
+
+    # 1. Two video generations with prefix-overlapping stems run step 1 truly in parallel.
+    with tempfile.TemporaryDirectory() as td, patch.object(server, "read_config", return_value=cfg):
+        d = Path(td)
+        v1 = server.save_media(d / "bs20_out.mp4", b"v1")
+        v2 = server.save_media(d / "bs20_out.mp4", b"v2")
+        assert v1.name == "bs20_out.mp4" and v2.name == "bs20_out_2.mp4"
+
+        barrier = threading.Barrier(2, timeout=3)
+        errors = []
+        calls = []
+        calls_lock = threading.Lock()
+
+        def parallel_vid_run(cmd, path):
+            p = Path(path)
+            tag = cmd.strip('"').removesuffix(".bat")
+            with calls_lock:
+                calls.append((tag, p.name))
+            if tag == "dm1":
+                # Write before barrier so BOTH outputs exist concurrently while both scripts run.
+                p.with_name(f"{p.stem}_dm1{p.suffix}").write_bytes(b"step1")
+                barrier.wait()  # proves parallel execution; would time out if serialized
+            else:
+                p.with_name(f"{p.stem}_{tag}{p.suffix}").write_bytes(b"step2")
+            return True
+
+        def worker(v):
+            try:
+                server.postprocess(v, ["POSTVIDGEN_1", "POSTVIDGEN_2"], chain=True)
+            except Exception as e:
+                errors.append(e)
+
+        with patch.object(server, "run_script", side_effect=parallel_vid_run):
+            t1 = threading.Thread(target=worker, args=(v1,))
+            t2 = threading.Thread(target=worker, args=(v2,))
+            t1.start(); t2.start()
+            t1.join(5); t2.join(5)
+        assert not errors, errors
+        assert sorted(f.name for f in d.iterdir()) == [
+            "bs20_out_2_dm1_s2.mp4",
+            "bs20_out_dm1_s2.mp4",
+        ], sorted(f.name for f in d.iterdir())
+        assert ("s2", "bs20_out_dm1.mp4") in calls and ("s2", "bs20_out_2_dm1.mp4") in calls, calls
+
+    # 2. In-place video script overlapping a sibling-writing video script does not steal output.
+    with tempfile.TemporaryDirectory() as td, patch.object(server, "read_config", return_value=cfg):
+        d = Path(td)
+        va = server.save_media(d / "clip.mp4", b"a")
+        vb = server.save_media(d / "clip.mp4", b"b")  # clip_2.mp4
+        b_wrote = threading.Event()
+        a_done = threading.Event()
+        errors = []
+
+        def inplace_vs_writer(cmd, path):
+            p = Path(path)
+            if p.name == "clip_2.mp4":
+                p.with_name("clip_2_dm1.mp4").write_bytes(b"b-out")
+                b_wrote.set()
+                assert a_done.wait(3), "in-place run did not finish while sibling ran"
+            else:
+                assert b_wrote.wait(3), "sibling run did not overlap in-place run"
+                p.write_bytes(b"a-inplace")
+            return True
+
+        def run_a():
+            try:
+                server.postprocess(va, ["POSTVIDGEN_1"], chain=True)
+            except Exception as e:
+                errors.append(e)
+            finally:
+                a_done.set()
+
+        def run_b():
+            try:
+                server.postprocess(vb, ["POSTVIDGEN_1"], chain=True)
+            except Exception as e:
+                errors.append(e)
+
+        with patch.object(server, "run_script", side_effect=inplace_vs_writer):
+            ta = threading.Thread(target=run_a)
+            tb = threading.Thread(target=run_b)
+            ta.start(); tb.start()
+            ta.join(5); tb.join(5)
+        assert not errors, errors
+        assert sorted(f.name for f in d.iterdir()) == ["clip.mp4", "clip_2_dm1.mp4"], \
+            sorted(f.name for f in d.iterdir())
+
+    # 3. Same video file still serializes via _file_lock; different images still serialize via _dir_lock.
+    for kind, names, key in [
+        ("same-video", ("same.mp4", "same.mp4"), "POSTVIDGEN_1"),
+        ("images", ("pic1.png", "pic2.png"), "POSTIMGGEN_1"),
+    ]:
+        with tempfile.TemporaryDirectory() as td, patch.object(server, "read_config", return_value=cfg):
+            d = Path(td)
+            p1 = d / names[0]
+            p2 = d / names[1]
+            p1.write_bytes(b"1")
+            if p2 != p1:
+                p2.write_bytes(b"2")
+            active = 0
+            max_active = 0
+            mu = threading.Lock()
+
+            def serial_check(cmd, path):
+                nonlocal active, max_active
+                with mu:
+                    active += 1
+                    max_active = max(max_active, active)
+                time.sleep(0.05)
+                with mu:
+                    active -= 1
+                return True
+
+            with patch.object(server, "run_script", side_effect=serial_check):
+                t1 = threading.Thread(target=server.postprocess, args=(p1, [key], False))
+                t2 = threading.Thread(target=server.postprocess, args=(p2, [key], False))
+                t1.start(); t2.start()
+                t1.join(5); t2.join(5)
+            assert max_active == 1, f"{kind} must stay serialized, saw {max_active} concurrent"
 
 
 if __name__ == "__main__":

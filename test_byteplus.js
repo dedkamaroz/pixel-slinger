@@ -140,7 +140,7 @@ assert.strictEqual(wm55.watermark, false, "5.5 watermark must be pinned off too"
 assert.strictEqual(opt("sd55pro", "size").def, "1152x2048");
 assert.deepStrictEqual(PUBLISHERS.pubBytedance.models.map(m => m[0]), ["sd55pro", "sd5pro"],
   "the Bytedance page lists 5.5 then 5.0");
-const imageNav = GROUPS.find(g => g.label === "IMAGE EDITORS").items.map(([id]) => id);
+const imageNav = GROUPS.find(g => g.label === "IMAGE").items.map(([id]) => id);
 assert(imageNav.includes("pubBytedance"), "the Bytedance page must be in the image nav");
 assert(!imageNav.includes("sd5pro"), "the standalone 5.0 tab is gone, folded into the page");
 
@@ -149,6 +149,8 @@ const navIds = GROUPS.flatMap(g => g.items.flatMap(([id]) =>
   PUBLISHERS[id] ? PUBLISHERS[id].models.map(([m]) => m) : [id]));
 navIds.forEach(id => assert(SERVICES[id], `${id} is in the nav but has no service`));
 assert(GROUPS.some(g => g.label === "GALLERY"), "GALLERY has no items by design and must stay");
+assert(GROUPS.some(g => g.label === "TOOLS"), "TOOLS top-level menu must exist");
+assert(GROUPS.some(g => g.label === "CONFIG"), "CONFIG top-level menu must exist");
 Object.keys(ids).forEach(id => assert(navIds.includes(id), `${id} is not reachable from the nav`));
 // Every ModelArk video model sits behind the one BytePlus page rather than its own tab.
 assert.deepStrictEqual(PUBLISHERS.pubSeedance.models.map(m => m[0]).sort(),

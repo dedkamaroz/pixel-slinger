@@ -19,6 +19,8 @@ Each provider has its own auth scheme, picked per request by hostname:
 """
 import atexit
 import base64
+import contextlib
+import hashlib
 import itertools
 import json
 import math
@@ -476,6 +478,21 @@ VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
 
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+MEDIA_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".bmp": "image/bmp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+}
 MAX_POSTGEN = 3          # script slots per saved file, video or image
 MAX_SCRIPTS = 8          # scripts on offer per category, in config.json
 VID_PREFIX, IMG_PREFIX = "POSTVIDGEN", "POSTIMGGEN"
@@ -539,15 +556,24 @@ def chain_keep_mode(prefix):
         return "all"
 
 
+FACE_VERDICT_RE = re.compile(
+    r"^Estimated Toolpie-style score: \d+(?:\.\d+)?/100 - "
+    r"(likely same person|unlikely same person)(?: \(extrapolated\))?\s*$",
+    re.MULTILINE,
+)
+
+
 def face_verdict(output):
-    verdicts = re.findall(
-        r"^Estimated Toolpie-style score: \d+(?:\.\d+)?/100 - "
-        r"(likely same person|unlikely same person)(?: \(extrapolated\))?\s*$",
-        output, re.MULTILINE)
+    verdicts = FACE_VERDICT_RE.findall(output)
     return verdicts[0] == "likely same person" if len(verdicts) == 1 else None
 
 
-def compare_faces(cmd, source, output):
+def _face_detail(output):
+    matches = list(FACE_VERDICT_RE.finditer(output))
+    return matches[0].group(0).strip() if len(matches) == 1 else ""
+
+
+def _compare_faces_detail(cmd, source, output):
     exe = Path(_argv(cmd)[0]).resolve()
     log("sys", f"{FACE_SCRIPT} <- {source} | {output}", {"postgen": True})
     # Expand quoted paths once in cmd.exe, not as literal shell syntax. Delayed
@@ -567,8 +593,12 @@ def compare_faces(cmd, source, output):
             log("out", f"[{FACE_SCRIPT}] {line}", {"bodyOnly": True, "postgen": True})
     if p.returncode:
         log("err", f"{FACE_SCRIPT} exited {p.returncode}", {"postgen": True})
-        return None
-    return face_verdict(p.stdout)
+        return None, ""
+    return face_verdict(p.stdout), _face_detail(p.stdout)
+
+
+def compare_faces(cmd, source, output):
+    return _compare_faces_detail(cmd, source, output)[0]
 
 
 def download_media(url):
@@ -596,11 +626,14 @@ def save_media(dest, blob):
             n += 1
     try:
         with f:
+            _record_app_write(candidate)
             f.write(blob)
+        _record_app_write(candidate)
     except OSError:
         candidate.unlink(missing_ok=True)
         raise
     log("sys", f"saved -> {candidate}")
+    register_session_file(candidate)
     return candidate
 
 
@@ -636,18 +669,152 @@ def run_script(cmd, path):
     return True
 
 
-def chain_output(path, before, exts):
+def _dir_snapshot(folder, exts):
+    """Map each matching media file in folder to (mtime_ns, size) before a script runs."""
+    snap = {}
+    for f in Path(folder).iterdir():
+        try:
+            if f.is_file() and f.suffix.lower() in exts:
+                st = f.stat()
+                snap[f] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            pass
+    return snap
+
+
+def _stem_match_score(cand_stem, input_stem):
+    """Score how closely cand_stem derives from input_stem, or None if unrelated.
+    Higher tuples are stronger matches:
+      (3, len) exact stem match
+      (2, len) prefix match followed by a non-alphanumeric separator (e.g. stem_dm1)
+      (1, len) whole-token match inside cand_stem (e.g. out_stem or out_stem_v2)
+      (0, len) raw prefix match without separator (e.g. stem2)
+    """
+    c = cand_stem.lower()
+    s = input_stem.lower()
+    if not s:
+        return None
+    if c == s:
+        return (3, len(s))
+    if c.startswith(s):
+        return (2 if not c[len(s)].isalnum() else 0, len(s))
+    start = 0
+    while True:
+        idx = c.find(s, start)
+        if idx == -1:
+            return None
+        left_ok = idx == 0 or not c[idx - 1].isalnum()
+        end = idx + len(s)
+        right_ok = end == len(c) or not c[end].isalnum()
+        if left_ok and right_ok:
+            return (1, len(s))
+        start = idx + 1
+
+
+def chain_output(path, before, exts, exclude=None, peer_stems=None):
     """What the next script in the chain gets: the newest file of the same kind this one
-    wrote beside the input, or the same file if it wrote none in place.
+    wrote beside the input (either newly created, or an existing sibling output overwritten
+    by a deterministic script), ignoring files concurrently written by the app itself or
+    clearly belonging to a concurrent peer run; or the same file if it modified in place /
+    wrote none.
 
     ponytail: newest-new-file heuristic. The scripts share no output-naming convention
     (rPPG writes <stem>_dm<n>.mp4, others write their own), so there is nothing to key
     on. If a script ever writes several videos at once, give config.json a per-script output
     pattern instead.
     """
-    new = [f for f in path.parent.iterdir()
-           if f.is_file() and f not in before and f.suffix.lower() in exts]
-    return max(new, key=lambda f: f.stat().st_mtime) if new else path
+    path = Path(path)
+    src_res = path.resolve()
+    excluded = {Path(x).resolve() for x in (exclude or ())}
+    peers = [s for s in (peer_stems or ()) if s]
+    is_map = isinstance(before, dict)
+    new_own, new_other, mod_own, mod_other = [], [], [], []
+    for f in path.parent.iterdir():
+        try:
+            if not f.is_file() or f.suffix.lower() not in exts:
+                continue
+            res = f.resolve()
+            if res in excluded:
+                continue
+            st = f.stat()
+        except OSError:
+            continue
+        is_new = f not in before
+        is_mod = (not is_new and is_map and res != src_res
+                  and (st.st_mtime_ns, st.st_size) != before[f])
+        if not is_new and not is_mod:
+            continue
+        own = _stem_match_score(f.stem, path.stem)
+        best_peer = max((sc for ps in peers
+                         if (sc := _stem_match_score(f.stem, ps)) is not None),
+                        default=None)
+        if best_peer is not None and (own is None or best_peer > own):
+            continue
+        item = (st.st_mtime_ns, f)
+        if is_new:
+            (new_own if own is not None else new_other).append(item)
+        else:
+            (mod_own if own is not None else mod_other).append(item)
+    for bucket in (new_own, mod_own, new_other, mod_other):
+        if bucket:
+            return max(bucket, key=lambda item: item[0])[1]
+    return path
+
+
+def _run_script_step(path, cmd, exts, parallel=False):
+    """Run one post-gen script step and detect its output file.
+
+    When parallel=False (images), serializes on _dir_lock(folder) across the whole script.
+    When parallel=True (videos), runs concurrently across different files (caller holds
+    _file_lock(path)), holding _claim_lock(folder) only around the brief start snapshot
+    and end output attribution so concurrent video scripts in the same folder do not
+    cross-attribute outputs.
+    """
+    path = Path(path)
+    folder = path.parent
+    if not parallel:
+        with _dir_lock(folder):
+            cursor = _app_write_cursor()
+            before = _dir_snapshot(folder, exts)
+            ok = run_script(cmd, path)
+            out_path = (chain_output(path, before, exts,
+                                     exclude=_app_writes_since(folder, cursor))
+                        if ok else None)
+        return ok, out_path
+
+    folder_key = folder.resolve()
+    run_rec = {"stem": path.stem, "peers": set()}
+    with _claim_lock(folder):
+        with _session_lock:
+            cursor = _app_write_seq
+            active = _active_script_runs.setdefault(folder_key, [])
+            for other in active:
+                run_rec["peers"].add(other["stem"])
+                other["peers"].add(path.stem)
+            active.append(run_rec)
+        before = _dir_snapshot(folder, exts)
+    try:
+        ok = run_script(cmd, path)
+        with _claim_lock(folder):
+            excluded = _app_writes_since(folder, cursor)
+            with _session_lock:
+                peers = set(run_rec["peers"])
+            out_path = (chain_output(path, before, exts,
+                                     exclude=excluded, peer_stems=peers)
+                        if ok else None)
+            if ok and out_path is not None:
+                _record_app_write(out_path)
+        return ok, out_path
+    finally:
+        with _session_lock:
+            active = _active_script_runs.get(folder_key)
+            if active is not None:
+                try:
+                    active.remove(run_rec)
+                except ValueError:
+                    pass
+                if not active:
+                    _active_script_runs.pop(folder_key, None)
 
 
 def postprocess(path, keys, chain=False):
@@ -657,10 +824,13 @@ def postprocess(path, keys, chain=False):
     Which list a key may name is decided by the saved file itself, so a stale pick from
     the page can never run a video script on an image.
 
-    Strictly sequential either way: these encoders open their output file as soon as
-    encoding starts, so the file existing means nothing - only the process exiting means
-    the output is finished. In chain mode a failure stops the run rather than feeding
-    the next script a half-written file; run individually, the others still get their go.
+    Strictly sequential within one saved file either way: these encoders open their output
+    file as soon as encoding starts, so the file existing means nothing - only the process
+    exiting means the output is finished. In chain mode a failure stops the run rather than
+    feeding the next script a half-written file; run individually, the others still get their go.
+
+    Across different generations in the same folder, video scripts run in parallel (locked
+    per input file only), while image scripts stay serialized per folder.
 
     When chain=True and config.json sets chainKeep for this media kind to 'last', every
     earlier file in the chain (including the original saved file) is removed once the
@@ -672,9 +842,12 @@ def postprocess(path, keys, chain=False):
         log("warn", f"{path.name} is neither video nor image - no post-gen script run",
             {"postgen": True})
         return
+    is_video = (prefix == VID_PREFIX)
+    pg_id = getattr(_pg_ctx, "id", None)
     scripts = {s["key"]: s for s in postgen_scripts(prefix)}
     keep_last_only = bool(chain) and chain_keep_mode(prefix) == "last"
     superseded = []
+    step_num = 0
     for key in list(keys)[:MAX_POSTGEN]:
         spec = scripts.get(key)
         if not spec:
@@ -683,15 +856,38 @@ def postprocess(path, keys, chain=False):
             continue
         if spec["label"].lower() == FACE_SCRIPT:
             continue  # only the image generation gate has a source image and a retry loop
-        before = set(path.parent.iterdir())
-        ok = run_script(spec["cmd"], path)
+        if is_video:
+            with _file_lock(path):
+                ok, out_path = _run_script_step(path, spec["cmd"], exts, parallel=True)
+        else:
+            ok, out_path = _run_script_step(path, spec["cmd"], exts, parallel=False)
+        if ok and out_path is not None:
+            register_session_file(out_path)
+            step_num += 1
+            in_place = out_path.resolve() == path.resolve()
+            step_info = {
+                "pg": pg_id,
+                "step": step_num,
+                "scriptKey": key,
+                "label": spec["label"],
+                "input": str(path),
+                "output": str(out_path),
+                "inPlace": in_place,
+                "chain": bool(chain),
+            }
+            _record_pg_step(pg_id, step_info)
+            step_meta = {"postgen": True, "pgStep": step_info}
+            if in_place:
+                log("sys", f"{spec['label']} updated {out_path.name} in place", step_meta)
+            else:
+                log("sys", f"{spec['label']} -> {out_path.name}", step_meta)
         if not chain:
             continue
         if not ok:
             log("err", f"{spec['label']} failed - stopping the post-gen chain",
                 {"postgen": True})
             return
-        next_path = chain_output(path, before, exts)
+        next_path = out_path if out_path is not None else path
         if next_path != path:
             superseded.append(path)
         path = next_path
@@ -704,15 +900,220 @@ def postprocess(path, keys, chain=False):
                 continue
             seen.add(resolved)
             try:
-                old.unlink()
-                log("sys", f"chain cleanup: removed {old.name}", {"postgen": True})
+                if is_video:
+                    with _file_lock(old):
+                        old.unlink()
+                else:
+                    old.unlink()
+                mark_session_file_removed(old)
+                rem_info = {"pg": pg_id, "path": str(old)}
+                _record_pg_removed(pg_id, rem_info)
+                log("sys", f"chain cleanup: removed {old.name}",
+                    {"postgen": True, "pgRemoved": rem_info})
             except FileNotFoundError:
-                pass
+                mark_session_file_removed(old)
             except OSError as e:
                 log("warn", f"chain cleanup: could not remove {old.name}: {e}", {"postgen": True})
 
 
 PG_LIVE = set()   # ids of post-gen runs still going; /api/config publishes it
+# Session-generated media paths the Tools tab may inspect, preview, script or AI-check.
+# Staging files under outputs/.ai-loop/ are excluded so transient candidates are never exposed.
+SESSION_FILES = {}      # resolved Path -> {"removed": bool}
+_session_lock = threading.Lock()
+_dir_locks = {}
+_claim_locks = {}
+_file_locks = {}        # resolved Path -> [threading.Lock, active_waiters]
+_active_script_runs = {}  # resolved folder Path -> [{"stem": str, "peers": set[str]}]
+_app_write_seq = 0
+_app_writes = {}        # resolved folder Path -> [(seq, resolved Path)] (capped per folder)
+TOOL_RUNS_ACTIVE = {}   # active run_id -> running dict (never evicted while running)
+TOOL_RUNS = {}          # completed run_id -> result dict (capped to last 200 completed)
+PG_HISTORY_ACTIVE = {}  # active pg_id -> {"pg", "status", "steps", "removed"}
+PG_HISTORY = {}         # completed pg_id -> history dict (capped to last 200 completed)
+_pg_ctx = threading.local()
+
+
+def _is_under(path, root):
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _record_app_write(path):
+    """Record a file written by Pixel Slinger itself (save_media / _loop_finish) so a
+    concurrent script's chain_output() never mistakes it for script output."""
+    global _app_write_seq
+    try:
+        p = Path(path).resolve()
+    except OSError:
+        return
+    folder = p.parent
+    with _session_lock:
+        _app_write_seq += 1
+        bucket = _app_writes.setdefault(folder, [])
+        bucket.append((_app_write_seq, p))
+        if len(bucket) > 500:
+            del bucket[:len(bucket) - 500]
+
+
+def _app_write_cursor():
+    with _session_lock:
+        return _app_write_seq
+
+
+def _app_writes_since(folder, cursor):
+    try:
+        key = Path(folder).resolve()
+    except OSError:
+        return set()
+    with _session_lock:
+        return {p for seq, p in _app_writes.get(key, ()) if seq > cursor}
+
+
+def register_session_file(path):
+    """Record a session-generated media file so /api/tools/* may inspect or process it."""
+    if not path:
+        return None
+    try:
+        p = Path(path).resolve()
+    except OSError:
+        return None
+    if _is_under(p, AI_STAGING):
+        return None
+    with _session_lock:
+        SESSION_FILES[p] = {"removed": False}
+    return p
+
+
+def mark_session_file_removed(path):
+    """Mark a session file as removed by chain cleanup so path reuse cannot resurrect it."""
+    if not path:
+        return
+    try:
+        p = Path(path).resolve()
+    except OSError:
+        return
+    with _session_lock:
+        if p in SESSION_FILES:
+            SESSION_FILES[p]["removed"] = True
+
+
+def _session_file(raw):
+    """Validate a path for /api/tools/*. Returns (Path, status_code, error_message)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return None, 400, "missing file path"
+    try:
+        p = Path(raw).resolve()
+    except OSError:
+        return None, 400, f"invalid file path: {raw}"
+    with _session_lock:
+        entry = SESSION_FILES.get(p)
+    if entry is None:
+        return None, 403, f"file is not from this session: {p.name}"
+    if entry.get("removed"):
+        return None, 404, f"File not found: {p} (removed by chain cleanup)"
+    if not p.is_file():
+        return None, 404, (f"File not found: {p} "
+                           f"(it may have been moved, deleted, or removed by chain cleanup)")
+    return p, 200, ""
+
+
+def _dir_lock(folder):
+    key = Path(folder).resolve()
+    with _session_lock:
+        lock = _dir_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _dir_locks[key] = lock
+        return lock
+
+
+def _claim_lock(folder):
+    key = Path(folder).resolve()
+    with _session_lock:
+        lock = _claim_locks.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _claim_locks[key] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _file_lock(path):
+    """Per-file mutex for parallel video scripts so different generations run concurrently
+    while two scripts targeting the exact same video file still serialize safely."""
+    key = Path(path).resolve()
+    with _session_lock:
+        entry = _file_locks.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _file_locks[key] = entry
+        entry[1] += 1
+        lock = entry[0]
+    acquired = False
+    try:
+        lock.acquire()
+        acquired = True
+        yield
+    finally:
+        if acquired:
+            lock.release()
+        with _session_lock:
+            entry[1] -= 1
+            if entry[1] == 0 and _file_locks.get(key) is entry:
+                _file_locks.pop(key, None)
+
+
+def _record_tool_run(run_id, entry):
+    with _session_lock:
+        if entry.get("status") == "running":
+            TOOL_RUNS_ACTIVE[run_id] = entry
+        else:
+            TOOL_RUNS_ACTIVE.pop(run_id, None)
+            TOOL_RUNS[run_id] = entry
+            while len(TOOL_RUNS) > 200:
+                TOOL_RUNS.pop(next(iter(TOOL_RUNS)))
+
+
+def _pg_history_start(pg_id):
+    if not pg_id:
+        return
+    with _session_lock:
+        PG_HISTORY_ACTIVE[pg_id] = {"pg": pg_id, "status": "running", "steps": [], "removed": []}
+
+
+def _record_pg_step(pg_id, step_info):
+    if not pg_id:
+        return
+    with _session_lock:
+        rec = PG_HISTORY_ACTIVE.get(pg_id)
+        if rec is not None:
+            rec["steps"].append(step_info)
+
+
+def _record_pg_removed(pg_id, rem_info):
+    if not pg_id:
+        return
+    with _session_lock:
+        rec = PG_HISTORY_ACTIVE.get(pg_id)
+        if rec is not None:
+            rec["removed"].append(rem_info)
+
+
+def _pg_history_finish(pg_id):
+    if not pg_id:
+        return
+    with _session_lock:
+        rec = PG_HISTORY_ACTIVE.pop(pg_id, None)
+        if rec is None:
+            return
+        rec["status"] = "done"
+        PG_HISTORY[pg_id] = rec
+        while len(PG_HISTORY) > 200:
+            PG_HISTORY.pop(next(iter(PG_HISTORY)))
 # --- AI detector loop: Resemble.ai + Hivedetect, keys from the ai-gen_detection repo ---
 # With the loop armed, the page stages every candidate under outputs/.ai-loop/<id>/ instead
 # of the save folder: only the image the detectors let through is moved out at the end (or,
@@ -724,6 +1125,190 @@ AI_STAGING = OUTPUTS / ".ai-loop"
 RESEMBLE_DETECT = "https://app.resemble.ai/api/v2/detect"
 HIVE_DETECT = ("https://api.thehive.ai/api/v3/hive/"
                "ai-generated-and-deepfake-content-detection")
+_HIVE_KEY_PREFIX = "THEHIVE_SEC_API_KEY"
+_HIVE_NUMBERED_KEY_RE = re.compile(r"^THEHIVE_SEC_API_KEY_(\d+)$")
+_HIVE_RATE_LIMIT_RE = re.compile(
+    r"too\s+many\s+requests|rate[\s-]*limit|after\s+midnight|daily\s+(?:request\s+)?limit",
+    re.IGNORECASE,
+)
+_hive_key_lock = threading.Lock()
+_hive_exhausted_state = {"path": None, "date": None, "ids": set()}
+
+
+class HiveRateLimitError(RuntimeError):
+    """Raised when Hive rejects a request for exceeding its rate or daily limit."""
+
+
+def _hive_utc_today():
+    return datetime.now(timezone.utc).date().isoformat()
+
+
+def _hive_key_id(secret):
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _hive_state_path(repo):
+    """Shared daily exhaustion file with ai-gen_detection's thehive_detect.py."""
+    if repo is None:
+        return None
+    p = Path(repo)
+    return (p / "cache" / "thehive-keys.json") if p.is_dir() else None
+
+
+def _hive_keys(env):
+    """Return configured Hive secret keys as (env_name, secret) pairs.
+
+    Supports legacy THEHIVE_SEC_API_KEY and numbered THEHIVE_SEC_API_KEY_#
+    entries sorted numerically. Blank entries are ignored and identical secrets
+    are deduplicated so rotation never retries the same key twice.
+    """
+    candidates = []
+    legacy = (env.get(_HIVE_KEY_PREFIX) or "").strip()
+    if legacy:
+        candidates.append((-1, _HIVE_KEY_PREFIX, legacy))
+    for name, value in env.items():
+        m = _HIVE_NUMBERED_KEY_RE.fullmatch(name)
+        if not m:
+            continue
+        secret = (value or "").strip()
+        if secret:
+            candidates.append((int(m.group(1)), name, secret))
+    candidates.sort(key=lambda item: (item[0], item[1]))
+    keys, seen = [], set()
+    for _, name, secret in candidates:
+        if secret not in seen:
+            seen.add(secret)
+            keys.append((name, secret))
+    return keys
+
+
+def _normalize_hive_keys(raw):
+    """Accept either a list of (env_name, secret) pairs or a single legacy key string."""
+    if isinstance(raw, str):
+        s = raw.strip()
+        return [(_HIVE_KEY_PREFIX, s)] if s else []
+    keys, seen = [], set()
+    for item in raw or ():
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            name, secret = str(item[0]), str(item[1]).strip()
+        elif isinstance(item, str):
+            name, secret = _HIVE_KEY_PREFIX, item.strip()
+        else:
+            continue
+        if secret and secret not in seen:
+            seen.add(secret)
+            keys.append((name, secret))
+    return keys
+
+
+def _get_hive_exhausted_locked(today, state_path):
+    if (_hive_exhausted_state["path"] != state_path
+            or _hive_exhausted_state["date"] != today):
+        _hive_exhausted_state["path"] = state_path
+        _hive_exhausted_state["date"] = today
+        _hive_exhausted_state["ids"] = set()
+    if state_path is not None:
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        if isinstance(data, dict) and data.get("date") == today:
+            stored = data.get("exhausted")
+            if isinstance(stored, list):
+                _hive_exhausted_state["ids"].update(
+                    item for item in stored if isinstance(item, str)
+                )
+    return _hive_exhausted_state["ids"]
+
+
+def _save_hive_exhausted_locked(today, ids, state_path):
+    if state_path is None:
+        return
+    payload = json.dumps({"date": today, "exhausted": sorted(ids)})
+    tmp = state_path.with_name(
+        f"{state_path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
+    try:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(payload, encoding="utf-8")
+        os.replace(tmp, state_path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def reset_hive_key_state(repo=None, clear_file=False):
+    """Clear in-memory (and optionally persisted) Hive key exhaustion state."""
+    state_path = _hive_state_path(repo) if repo is not None else None
+    with _hive_key_lock:
+        if state_path is None:
+            state_path = _hive_exhausted_state["path"]
+        _hive_exhausted_state["path"] = None
+        _hive_exhausted_state["date"] = None
+        _hive_exhausted_state["ids"] = set()
+        if clear_file and state_path is not None:
+            try:
+                state_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _pick_hive_key(keys, tried, state_path):
+    today = _hive_utc_today()
+    with _hive_key_lock:
+        exhausted = _get_hive_exhausted_locked(today, state_path)
+        for name, secret in keys:
+            if secret in tried:
+                continue
+            if _hive_key_id(secret) in exhausted:
+                continue
+            return name, secret
+    return None
+
+
+def _mark_hive_key_exhausted(secret, keys, state_path):
+    """Mark a key exhausted for the current UTC day.
+
+    Returns (newly_exhausted, next_available_key_name_or_None).
+    """
+    today = _hive_utc_today()
+    kid = _hive_key_id(secret)
+    with _hive_key_lock:
+        exhausted = _get_hive_exhausted_locked(today, state_path)
+        newly_exhausted = kid not in exhausted
+        if newly_exhausted:
+            exhausted.add(kid)
+            _save_hive_exhausted_locked(today, exhausted, state_path)
+        next_name = next(
+            (name for name, sec in keys if _hive_key_id(sec) not in exhausted),
+            None,
+        )
+    return newly_exhausted, next_name
+
+
+def _is_hive_rate_limit(code, detail):
+    return code == 429 or bool(detail and _HIVE_RATE_LIMIT_RE.search(detail))
+
+
+def _read_http_error(e):
+    """Read an HTTPError body once; return (raw_text, formatted_summary)."""
+    try:
+        raw = e.read(4096).decode("utf-8", "replace")
+    except Exception:
+        raw = ""
+    return raw, f"HTTP {e.code}: {raw[:300] or e.reason}"
+
+
+def _hive_exhausted_message(total, last_error=None):
+    if total == 1:
+        base = str(last_error) if last_error is not None else "HTTP 429: Too Many Requests"
+        return f"{base} [Hive daily request limit reached; resets at midnight UTC]"
+    if last_error is not None:
+        return (f"{last_error} [All {total} Hive API keys are exhausted for today UTC; "
+                f"resets at midnight UTC]")
+    return f"All {total} Hive API keys are exhausted for today UTC; resets at midnight UTC"
 
 
 def ai_repo():
@@ -736,17 +1321,20 @@ def ai_repo():
 
 
 def ai_env():
-    """(resemble key, hive key, repo folder) - the configured repo's .env."""
+    """(resemble key, hive keys, repo folder) - the configured repo's .env.
+    hive keys is a list of (env_name, secret) pairs from THEHIVE_SEC_API_KEY
+    and/or numbered THEHIVE_SEC_API_KEY_# entries."""
     repo = ai_repo()
     env = load_env(repo / ".env") if repo else {}
-    return env.get("RESEMBLE_API_KEY", ""), env.get("THEHIVE_SEC_API_KEY", ""), repo
+    return env.get("RESEMBLE_API_KEY", ""), _hive_keys(env), repo
 
 
 def ai_status():
     """(ready, human-readable reason, repo folder) for the AI detector loop. A blank
     path is off, not broken; anything else wrong with the folder, its .env or the keys
     is reported as the reason, and the page stops the task with it."""
-    rkey, hkey, repo = ai_env()
+    rkey, raw_hkeys, repo = ai_env()
+    hkeys = _normalize_hive_keys(raw_hkeys)
     if repo is None:
         return False, "the ai-gen_detection repo folder is not set - fill it in on the Configuration tab", None
     if not repo.is_dir():
@@ -755,8 +1343,10 @@ def ai_status():
     if not env_file.is_file():
         return False, (f"{repo.name} has no .env - copy that repo's .env.example beside its "
                       f"scripts and add the detector keys"), repo
-    missing = [name for name, key in (("RESEMBLE_API_KEY", rkey),
-                                       ("THEHIVE_SEC_API_KEY", hkey)) if not key]
+    missing = [name for name, present in (
+        ("RESEMBLE_API_KEY", bool(rkey)),
+        ("THEHIVE_SEC_API_KEY (or THEHIVE_SEC_API_KEY_1..N)", bool(hkeys)),
+    ) if not present]
     if missing:
         return False, (f"{', '.join(missing)} not set in {env_file} - add the detector "
                       f"keys in the ai-gen_detection repo's .env"), repo
@@ -819,10 +1409,19 @@ def hive_check(path, key):
     blob, ctype = _multipart("media", path.name,
                              mimetypes.guess_type(path.name)[0] or "application/octet-stream",
                              path.read_bytes())
-    body = _post_json(HIVE_DETECT, blob, ctype, {"Authorization": f"Bearer {key}"}, 600)
+    try:
+        body = _post_json(HIVE_DETECT, blob, ctype, {"Authorization": f"Bearer {key}"}, 600)
+    except urllib.error.HTTPError as e:
+        raw, summary = _read_http_error(e)
+        if _is_hive_rate_limit(e.code, raw or str(e.reason)):
+            raise HiveRateLimitError(summary) from e
+        raise RuntimeError(summary) from e
     out = body.get("output")
     if not isinstance(out, list) or not out:
-        raise RuntimeError(f"Hive: {body.get('message') or 'no output'}")
+        msg = body.get("message") or body.get("error") or "no output"
+        if _is_hive_rate_limit(None, str(msg)):
+            raise HiveRateLimitError(f"Hive: {msg}")
+        raise RuntimeError(f"Hive: {msg}")
     scores = {"ai_generated": 0.0, "deepfake": 0.0}
     for frame in out:            # an image is one frame; peak reads either way
         for c in frame.get("classes") or []:
@@ -834,16 +1433,68 @@ def hive_check(path, key):
     return scores["ai_generated"], scores["deepfake"]
 
 
+def hive_check_rotated(path, keys, repo=None):
+    """Run hive_check with automatic key rotation on Hive rate/daily-limit responses.
+
+    Exhausted keys are tracked by SHA-256 hash per UTC day and persisted in
+    <repo>/cache/thehive-keys.json (shared with ai-gen_detection's thehive_detect.py).
+    """
+    norm_keys = _normalize_hive_keys(keys)
+    if not norm_keys:
+        raise RuntimeError(f"{_HIVE_KEY_PREFIX} not set")
+    state_path = _hive_state_path(repo)
+    tried = set()
+    last_error = None
+    while True:
+        selected = _pick_hive_key(norm_keys, tried, state_path)
+        if selected is None:
+            raise HiveRateLimitError(_hive_exhausted_message(len(norm_keys), last_error))
+        key_name, key_secret = selected
+        tried.add(key_secret)
+        try:
+            return hive_check(path, key_secret)
+        except HiveRateLimitError as exc:
+            last_error = exc
+        except urllib.error.HTTPError as exc:
+            raw, summary = _read_http_error(exc)
+            if not _is_hive_rate_limit(exc.code, raw or str(exc.reason)):
+                raise RuntimeError(summary) from exc
+            last_error = HiveRateLimitError(summary)
+        except RuntimeError as exc:
+            if not _is_hive_rate_limit(None, str(exc)):
+                raise
+            last_error = HiveRateLimitError(str(exc))
+
+        newly_exhausted, next_key = _mark_hive_key_exhausted(key_secret, norm_keys, state_path)
+        if newly_exhausted:
+            if next_key:
+                log("warn", f"Hive {key_name} hit rate limit; rotating to {next_key}",
+                    {"postgen": True, "aiCheck": True})
+            else:
+                log("warn", f"Hive {key_name} hit rate limit; all {len(norm_keys)} Hive keys "
+                    "exhausted for today UTC", {"postgen": True, "aiCheck": True})
+
+
 def ai_check(path, thresholds):
     """Both detectors on one file. Returns (scores, pass, ratio): pass is every score
     at or below its threshold, ratio is the worst score/threshold quotient (1 = exactly
     on the line, lower = more margin) so the page can rank near-misses."""
-    rkey, hkey, repo = ai_env()
-    missing = [name for name, key in (("RESEMBLE_API_KEY", rkey),
-                                      ("THEHIVE_SEC_API_KEY", hkey)) if not key]
+    rkey, raw_hkeys, repo = ai_env()
+    hkeys = _normalize_hive_keys(raw_hkeys)
+    missing = [name for name, present in (
+        ("RESEMBLE_API_KEY", bool(rkey)),
+        ("THEHIVE_SEC_API_KEY (or THEHIVE_SEC_API_KEY_1..N)", bool(hkeys)),
+    ) if not present]
     if missing:
         raise RuntimeError(f"{', '.join(missing)} not set in {repo / '.env' if repo else 'the repo .env'}")
+    state_path = _hive_state_path(repo)
+    if _pick_hive_key(hkeys, set(), state_path) is None:
+        raise HiveRateLimitError(_hive_exhausted_message(len(hkeys)))
     path = Path(path)
+    # Snapshot the bytes once under the directory lock so both detectors inspect the
+    # exact same immutable revision even if an in-place edit finishes concurrently.
+    with _dir_lock(path.parent):
+        blob = path.read_bytes()
     results, errors = {}, {}
 
     def run(name, fn):
@@ -852,13 +1503,16 @@ def ai_check(path, thresholds):
         except Exception as e:            # noqa: BLE001 - reported to the page verbatim
             errors[name] = _api_error(e)
 
-    jobs = [("resemble", lambda: resemble_check(path, rkey)),
-            ("hive", lambda: hive_check(path, hkey))]
-    threads = [threading.Thread(target=run, args=j) for j in jobs]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    with tempfile.TemporaryDirectory(prefix=".ai-snap-") as tmp:
+        snap = Path(tmp) / path.name
+        snap.write_bytes(blob)
+        jobs = [("resemble", lambda: resemble_check(snap, rkey)),
+                ("hive", lambda: hive_check_rotated(snap, hkeys, repo))]
+        threads = [threading.Thread(target=run, args=j) for j in jobs]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
     if errors:
         raise RuntimeError("; ".join(f"{k}: {v}" for k, v in errors.items()))
     r_score, r_label = results["resemble"]
@@ -900,17 +1554,159 @@ def start_postprocess(path, keys, chain):
     stream, server restart) clear the badge on its next poll. Random ids, so a restarted
     server never hands out an id an open page still holds."""
     pg = "pg" + secrets.token_hex(6)
-    PG_LIVE.add(pg)
+    with _session_lock:
+        PG_LIVE.add(pg)
+    _pg_history_start(pg)
 
     def run():
+        _pg_ctx.id = pg
         try:
             postprocess(path, keys, chain)
         finally:
-            PG_LIVE.discard(pg)
+            _pg_ctx.id = None
+            _pg_history_finish(pg)
+            with _session_lock:
+                PG_LIVE.discard(pg)
             log("sys", f"post-gen finished for {Path(path).name}", {"postgen": True, "pgEnd": pg})
 
     threading.Thread(target=run, daemon=True).start()
     return pg
+
+
+def _resolve_tool_source_image(raw):
+    """Restrict compare_faces sourceImage on Tools to a local upload in uploads/, an
+    inline data:image URI, or a registered session image file (no arbitrary URL fetch)."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("compare_faces requires a source image "
+                         "(this image has no source image from generation)")
+    s = raw.strip()
+    inline = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=]+)", s)
+    if inline:
+        return ("inline", inline[1], base64.b64decode(inline[2], validate=True))
+    if s.startswith(("http://", "https://")):
+        parsed = urllib.parse.urlsplit(s)
+        name = os.path.basename(parsed.path)
+        if parsed.path.startswith("/files/") and name:
+            cand = (UPLOADS / name).resolve()
+            if cand.parent == UPLOADS.resolve() and cand.is_file() and cand.suffix.lower() in IMAGE_EXTS:
+                return ("file", None, cand)
+        raise ValueError("compare_faces source image must be an uploaded or session image")
+    p, _, msg = _session_file(s)
+    if p and p.suffix.lower() in IMAGE_EXTS:
+        return ("file", None, p)
+    raise ValueError(msg or "compare_faces source image must be an uploaded or session image")
+
+
+def _validate_ai_thresholds(raw):
+    """Validate optional manual AI check thresholds (0..1 finite numbers, no booleans)."""
+    if not isinstance(raw, dict):
+        raise ValueError("thresholds must be an object")
+    extra = set(raw) - set(DEFAULT_AI_CHECK)
+    if extra:
+        raise ValueError(f"unknown threshold keys {sorted(extra)}")
+    out = {}
+    for k, default in DEFAULT_AI_CHECK.items():
+        val = raw.get(k, default)
+        if val is None:
+            val = default
+        if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or not 0 <= val <= 1:
+            raise ValueError(f"thresholds.{k} must be a number between 0 and 1")
+        out[k] = float(val)
+    return out
+
+
+def start_tool_script(path, spec, exts, source_image=None):
+    """Run one configured post-gen script on a session media file off-thread (Tools tab).
+    Outputs stay in the file's own folder; completion emits a toolRun + pgEnd SSE event
+    and stores the final state in TOOL_RUNS for reconnect reconciliation. Video scripts
+    run in parallel across different files (per-file lock); image scripts stay serialized
+    per folder."""
+    p = Path(path)
+    run_id = "tr" + secrets.token_hex(6)
+    with _session_lock:
+        PG_LIVE.add(run_id)
+    _record_tool_run(run_id, {"runId": run_id, "status": "running", "input": str(p),
+                              "scriptKey": spec["key"], "label": spec["label"]})
+
+    def run():
+        result = {"runId": run_id, "status": "done", "ok": False, "error": "",
+                  "input": str(p), "output": None, "inPlace": False,
+                  "scriptKey": spec["key"], "label": spec["label"]}
+        try:
+            if not p.is_file():
+                result["error"] = (f"File not found: {p} "
+                                   f"(it may have been moved, deleted, or removed by chain cleanup)")
+                log("err", result["error"], {"postgen": True})
+                return
+            if spec["label"].lower() == FACE_SCRIPT:
+                result["faceCheck"] = True
+                kind, ctype, payload = _resolve_tool_source_image(source_image)
+                if kind == "file":
+                    verdict, detail = _compare_faces_detail(spec["cmd"], payload, p)
+                else:
+                    ext = (mimetypes.guess_extension(ctype) or ".png").lower()
+                    with tempfile.TemporaryDirectory(prefix=".face-check-", dir=p.parent) as tmp:
+                        src = Path(tmp) / ("source" + ext)
+                        src.write_bytes(payload)
+                        verdict, detail = _compare_faces_detail(spec["cmd"], src, p)
+                result["verdict"] = verdict
+                result["detail"] = detail
+                if verdict is None:
+                    result["error"] = "compare_faces did not return a verdict"
+                else:
+                    result["ok"] = True
+                    log("sys" if verdict else "warn",
+                        f"tools {spec['label']} on {p.name}: "
+                        f"{detail or ('likely same person' if verdict else 'unlikely same person')}",
+                        {"postgen": True})
+                return
+            if exts == VIDEO_EXTS:
+                with _file_lock(p):
+                    if not p.is_file():
+                        result["error"] = (f"File not found: {p} "
+                                           f"(it may have been moved, deleted, or removed by chain cleanup)")
+                        log("err", result["error"], {"postgen": True})
+                        return
+                    ok, out_path = _run_script_step(p, spec["cmd"], exts, parallel=True)
+            else:
+                with _dir_lock(p.parent):
+                    if not p.is_file():
+                        result["error"] = (f"File not found: {p} "
+                                           f"(it may have been moved, deleted, or removed by chain cleanup)")
+                        log("err", result["error"], {"postgen": True})
+                        return
+                    cursor = _app_write_cursor()
+                    before = _dir_snapshot(p.parent, exts)
+                    ok = run_script(spec["cmd"], p)
+                    out_path = (chain_output(p, before, exts,
+                                             exclude=_app_writes_since(p.parent, cursor))
+                                if ok else None)
+            if not ok:
+                result["error"] = f"{spec['label']} exited non-zero (see Post-gen console for details)"
+                return
+            register_session_file(out_path)
+            in_place = out_path.resolve() == p.resolve()
+            result.update({"ok": True, "output": str(out_path), "inPlace": in_place})
+        except Exception as e:             # noqa: BLE001 - surfaced directly against the file in Tools
+            result["error"] = str(e)
+            log("err", f"tools {spec['label']} on {p.name} failed: {e}", {"postgen": True})
+        finally:
+            _record_tool_run(run_id, result)
+            with _session_lock:
+                PG_LIVE.discard(run_id)
+            if result["ok"] and not result.get("faceCheck"):
+                tail = (f"updated {p.name} in place" if result["inPlace"]
+                        else f"-> {Path(result['output']).name}")
+                msg = f"tools {spec['label']} {tail}"
+            elif result["ok"]:
+                msg = f"tools {spec['label']} finished for {p.name}"
+            else:
+                msg = f"tools {spec['label']} failed for {p.name}: {result['error']}"
+            log("sys" if result["ok"] else "err", msg,
+                {"postgen": True, "pgEnd": run_id, "toolRun": result})
+
+    threading.Thread(target=run, daemon=True).start()
+    return run_id
 
 
 # --- the page -----------------------------------------------------------------
@@ -1358,6 +2154,8 @@ class Handler(BaseHTTPRequestHandler):
                 variables, cfg_error = {}, f"{CONFIG.name} unreadable: {e}"
                 ai_check, ai_path = dict(DEFAULT_AI_CHECK), DEFAULT_AI_PATH
             ai_ready, ai_err, _ = ai_status()
+            with _session_lock:
+                pg_live = sorted(PG_LIVE)
             return self._json(200, {
                 "aiCheck": ai_check,
                 "aiPath": ai_path,
@@ -1381,7 +2179,7 @@ class Handler(BaseHTTPRequestHandler):
                 # without restarting the server.
                 "variables": variables,
                 "configError": cfg_error,
-                "pgLive": sorted(PG_LIVE),
+                "pgLive": pg_live,
                 "postgenVideo": [{"key": x["key"], "label": x["label"]}
                                  for x in postgen_scripts(VID_PREFIX)],
                 "postgenImage": [{"key": x["key"], "label": x["label"]}
@@ -1420,6 +2218,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/workflows":
             return self._workflows()
+
+        if path == "/api/tools/file":
+            return self._tools_file()
+
+        if path == "/api/tools/run-status":
+            return self._tools_run_status()
+
+        if path == "/api/tools/pg-status":
+            return self._tools_pg_status()
 
         if path == "/events":
             return self._sse()
@@ -1558,6 +2365,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._pg_step(data)
         if path == "/api/loop-finish":
             return self._loop_finish(data)
+        if path == "/api/tools/run-script":
+            return self._tools_run_script(data)
+        if path == "/api/tools/ai-check":
+            return self._tools_ai_check(data)
 
         self._json(404, {"error": "not found"})
 
@@ -1804,13 +2615,179 @@ class Handler(BaseHTTPRequestHandler):
                 while dest.exists():            # save_media's _2 suffix, for a move
                     dest = dest_dir / f"{dest.stem}_{n}{dest.suffix}"
                     n += 1
+                _record_app_write(dest)
                 shutil.move(str(keep), str(dest))
                 final = dest
+                register_session_file(final)
                 log("sys", f"AI loop: kept {keep.name} -> {dest}")
             shutil.rmtree(staging, ignore_errors=True)
         except OSError as e:
             return self._json(500, {"error": str(e)})
         return self._json(200, {"path": str(final) if final else None})
+
+    # --- Tools tab endpoints -------------------------------------------------------
+    # Local-page-only and scoped strictly to files registered during this session.
+
+    def _stream_file(self, code, path, start, length, ctype, extra=None):
+        """Stream a bounded slice of path in 64 KB chunks; HEAD sends headers with no read."""
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(length))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command == "HEAD" or length <= 0:
+            return
+        remaining = length
+        with open(path, "rb") as f:
+            if start:
+                f.seek(start)
+            while remaining > 0:
+                chunk = f.read(min(65536, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
+
+    def _tools_file(self):
+        """Serve a session-generated media file for thumbnail / lightbox preview on Tools,
+        streaming bounded chunks for Range requests and skipping reads for HEAD / 304."""
+        if not self._loop_local():
+            return self._json(403, {"error": "Tools media preview runs from the local page only"})
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        raw = (q.get("path") or [""])[0]
+        p, code, msg = _session_file(raw)
+        if not p:
+            return self._json(code, {"error": msg})
+        if not media_kind(p)[0]:
+            return self._json(400, {"error": "not a supported image or video file"})
+        ctype = MEDIA_MIME.get(p.suffix.lower()) or mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        if not ctype.startswith(("image/", "video/")):
+            ctype = "application/octet-stream"
+        try:
+            st = p.stat()
+        except OSError as e:
+            return self._json(404, {"error": f"File not found: {p} ({e})"})
+        size = st.st_size
+        etag = f'"{st.st_mtime_ns:x}-{size:x}"'
+        hdrs = {
+            "Cache-Control": "private, max-age=300",
+            "ETag": etag,
+            "X-Content-Type-Options": "nosniff",
+            "Accept-Ranges": "bytes",
+        }
+        rng = self.headers.get("Range")
+        if not rng and self.headers.get("If-None-Match") == etag:
+            return self._send(304, b"", ctype, hdrs)
+        if rng and rng.startswith("bytes="):
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+            if not m or not (m.group(1) or m.group(2)):
+                return self._send(416, b"", ctype, {**hdrs, "Content-Range": f"bytes */{size}"})
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else size - 1
+            else:
+                suffix = int(m.group(2))
+                if suffix <= 0:
+                    return self._send(416, b"", ctype, {**hdrs, "Content-Range": f"bytes */{size}"})
+                start = max(size - suffix, 0)
+                end = size - 1
+            if size == 0 or start >= size or start > end:
+                return self._send(416, b"", ctype, {**hdrs, "Content-Range": f"bytes */{size}"})
+            end = min(end, size - 1)
+            return self._stream_file(206, p, start, end - start + 1, ctype,
+                                     {**hdrs, "Content-Range": f"bytes {start}-{end}/{size}"})
+        return self._stream_file(200, p, 0, size, ctype, hdrs)
+
+    def _tools_run_status(self):
+        if not self._loop_local():
+            return self._json(403, {"error": "Tools runs from the local page only"})
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        run_id = (q.get("id") or [""])[0]
+        with _session_lock:
+            entry = TOOL_RUNS_ACTIVE.get(run_id) or TOOL_RUNS.get(run_id)
+        if not entry:
+            return self._json(404, {"error": "unknown tool run id"})
+        return self._json(200, entry)
+
+    def _tools_pg_status(self):
+        if not self._loop_local():
+            return self._json(403, {"error": "Tools runs from the local page only"})
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        pg_id = (q.get("id") or [""])[0]
+        with _session_lock:
+            entry = PG_HISTORY_ACTIVE.get(pg_id) or PG_HISTORY.get(pg_id)
+        if not entry:
+            return self._json(404, {"error": "unknown post-gen run id"})
+        return self._json(200, entry)
+
+    def _tools_run_script(self, data):
+        """Trigger one configured post-gen script on any session media file in its own folder."""
+        if not self._loop_local():
+            return self._json(403, {"error": "Tools scripts run from the local page only"})
+        if not isinstance(data, dict):
+            return self._json(400, {"error": "expected a JSON object"})
+        p, code, msg = _session_file(data.get("path"))
+        if not p:
+            return self._json(code, {"error": msg})
+        prefix, exts = media_kind(p)
+        if not prefix:
+            return self._json(400, {"error": f"{p.name} is neither a supported image nor video"})
+        key = data.get("key")
+        spec = next((s for s in postgen_scripts(prefix)
+                     if s.get("key") == key), None) if isinstance(key, str) else None
+        if not spec:
+            kind_name = "video" if prefix == VID_PREFIX else "image"
+            return self._json(400, {"error": f"script {key!r} is not configured for {kind_name} files"})
+        source_image = None
+        if spec["label"].lower() == FACE_SCRIPT:
+            source_image = data.get("sourceImage")
+            try:
+                _resolve_tool_source_image(source_image)
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+        run_id = start_tool_script(p, spec, exts, source_image=source_image)
+        return self._json(200, {"ok": True, "runId": run_id, "label": spec["label"],
+                                "scriptKey": spec["key"]})
+
+    def _tools_ai_check(self, data):
+        """Manually run the Resemble.ai + Hivedetect check on a session image file."""
+        if not self._loop_local():
+            return self._json(403, {"error": "AI check runs from the local page only"})
+        if not isinstance(data, dict):
+            return self._json(400, {"error": "expected a JSON object"})
+        ready, reason, _ = ai_status()
+        if not ready:
+            return self._json(400, {"error": reason})
+        p, code, msg = _session_file(data.get("path"))
+        if not p:
+            return self._json(code, {"error": msg})
+        if p.suffix.lower() not in IMAGE_EXTS:
+            return self._json(400, {"error": "AI check supports image files only"})
+        raw_thr = data.get("thresholds")
+        try:
+            if raw_thr is not None:
+                eff_thr = _validate_ai_thresholds(raw_thr)
+            else:
+                try:
+                    cfg_thr = read_config().get("aiCheck") or dict(DEFAULT_AI_CHECK)
+                except (OSError, ValueError):
+                    cfg_thr = dict(DEFAULT_AI_CHECK)
+                eff_thr = _validate_ai_thresholds(cfg_thr)
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        try:
+            scores, ok, ratio = ai_check(p, eff_thr)
+        except Exception as e:             # noqa: BLE001 - reported directly against the file
+            log("err", f"AI check {p.name}: {e}", {"postgen": True, "aiCheck": True})
+            return self._json(502, {"error": str(e)})
+        log("sys" if ok else "warn",
+            f"AI check {p.name}: Resemble {scores['resemble']:.3f} ({scores['label']}), "
+            f"Hive AI-gen {scores['hiveAi']:.3f}, deepfake {scores['hiveDf']:.3f} - "
+            f"{'pass' if ok else 'above threshold'}",
+            {"postgen": True, "aiCheck": True})
+        return self._json(200, {"scores": scores, "pass": ok, "ratio": ratio,
+                                "thresholds": eff_thr})
 
     def _save(self, data):
         if not self._authed():

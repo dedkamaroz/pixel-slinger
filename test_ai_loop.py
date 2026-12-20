@@ -334,6 +334,213 @@ def check_ai_status():
         (repo / ".env").write_text("RESEMBLE_API_KEY=r\nTHEHIVE_SEC_API_KEY=h\n")
         with patch.object(server, "ai_env", return_value=("r", "h", repo)):
             assert server.ai_status() == (True, "", repo)
+        # Numbered THEHIVE_SEC_API_KEY_# entries satisfy ai_status without a legacy key.
+        (repo / ".env").write_text(
+            "RESEMBLE_API_KEY=r\nTHEHIVE_ACCESS_API_KEY=acc\n"
+            "THEHIVE_SEC_API_KEY_2=h2\nTHEHIVE_SEC_API_KEY_1=h1\nTHEHIVE_SEC_API_KEY_3=h3\n"
+        )
+        with patch.object(server, "ai_repo", return_value=repo):
+            rkey, hkeys, got_repo = server.ai_env()
+            assert rkey == "r" and got_repo == repo
+            assert hkeys == [
+                ("THEHIVE_SEC_API_KEY_1", "h1"),
+                ("THEHIVE_SEC_API_KEY_2", "h2"),
+                ("THEHIVE_SEC_API_KEY_3", "h3"),
+            ], hkeys
+            assert server.ai_status() == (True, "", repo)
+
+
+def check_hive_keys_parsing():
+    """Legacy + numbered keys ordered numerically, blanks dropped, duplicates deduped."""
+    keys = server._hive_keys({
+        "THEHIVE_ACCESS_API_KEY": "ignored-access",
+        "THEHIVE_SEC_API_KEY_10": "ten",
+        "THEHIVE_SEC_API_KEY_2": "two",
+        "THEHIVE_SEC_API_KEY_1": "one",
+        "THEHIVE_SEC_API_KEY_3": "   ",
+        "THEHIVE_SEC_API_KEY_4": "two",
+        "THEHIVE_SEC_API_KEY_EXTRA": "ignored",
+    })
+    assert keys == [
+        ("THEHIVE_SEC_API_KEY_1", "one"),
+        ("THEHIVE_SEC_API_KEY_2", "two"),
+        ("THEHIVE_SEC_API_KEY_10", "ten"),
+    ], keys
+    with_legacy = server._hive_keys({
+        "THEHIVE_SEC_API_KEY": "legacy",
+        "THEHIVE_SEC_API_KEY_1": "one",
+    })
+    assert with_legacy == [
+        ("THEHIVE_SEC_API_KEY", "legacy"),
+        ("THEHIVE_SEC_API_KEY_1", "one"),
+    ], with_legacy
+
+
+def check_hive_key_rotation():
+    """Rate-limit responses rotate keys, persist hashes per UTC day, fail fast when all
+    are exhausted (without spending Resemble), and reset at UTC midnight."""
+    import io
+    import urllib.error
+
+    def make_http_err(code, body_text, reason="Too Many Requests"):
+        return urllib.error.HTTPError(
+            server.HIVE_DETECT, code, reason, {}, io.BytesIO(body_text.encode("utf-8"))
+        )
+
+    ok_payload = {"output": [{"classes": [
+        {"class": "ai_generated", "value": 0.12},
+        {"class": "deepfake", "value": 0.03},
+    ]}]}
+
+    events = []
+    real_log, server.log = server.log, lambda k, t, m=None: events.append((k, t, m))
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            repo = td / "ai-gen_detection"
+            repo.mkdir()
+            (repo / ".env").write_text(
+                "RESEMBLE_API_KEY=rkey\n"
+                "THEHIVE_SEC_API_KEY_1=sec-1\n"
+                "THEHIVE_SEC_API_KEY_2=sec-2\n"
+                "THEHIVE_SEC_API_KEY_3=sec-3\n"
+            )
+            img = td / "x.png"
+            img.write_bytes(b"img")
+            thr = {"resemble": 0.5, "hiveAi": 0.5, "hiveDf": 0.5}
+            day = ["2026-12-19"]
+            hive_calls = []
+            resemble_calls = []
+            mode = ["k1_429"]
+
+            def fake_post(url, blob, ctype, headers, timeout):
+                token = headers["Authorization"].split()[-1]
+                hive_calls.append(token)
+                if mode[0] == "k1_429" and token == "sec-1":
+                    raise make_http_err(429, '{"message": "Too many requests, try after midnight"}')
+                if mode[0] == "k2_body_msg" and token == "sec-2":
+                    # Non-429 body wording also triggers rotation.
+                    return {"message": "Too many requests, try after midnight"}
+                if mode[0] == "all_429":
+                    raise make_http_err(429, '{"message": "Too many requests, try after midnight"}')
+                if mode[0] == "k1_403" and token == "sec-1":
+                    raise make_http_err(403, '{"message": "model disabled"}', "Forbidden")
+                return ok_payload
+
+            def fake_resemble(path, key):
+                resemble_calls.append(key)
+                return (0.1, "AUTHENTIC")
+
+            with patch.object(server, "ai_repo", return_value=repo), \
+                 patch.object(server, "_hive_utc_today", lambda: day[0]), \
+                 patch.object(server, "_post_json", side_effect=fake_post), \
+                 patch.object(server, "resemble_check", side_effect=fake_resemble):
+                server.reset_hive_key_state(repo, clear_file=True)
+
+                # 1. Key 1 hits 429 -> rotates to key 2 and succeeds in the same ai_check call.
+                scores, ok, _ = server.ai_check(img, thr)
+                assert ok and scores["hiveAi"] == 0.12 and scores["hiveDf"] == 0.03
+                assert hive_calls == ["sec-1", "sec-2"], hive_calls
+                assert any("THEHIVE_SEC_API_KEY_1" in t and "THEHIVE_SEC_API_KEY_2" in t
+                           for k, t, _ in events), events
+
+                # 2. Next check skips exhausted key 1 and goes straight to key 2.
+                hive_calls.clear()
+                server.ai_check(img, thr)
+                assert hive_calls == ["sec-2"], hive_calls
+
+                # 3. State file holds SHA-256 hashes (never raw secrets) and survives restart.
+                state_file = repo / "cache" / "thehive-keys.json"
+                saved = state_file.read_text(encoding="utf-8")
+                assert "sec-1" not in saved and "sec-2" not in saved, saved
+                server.reset_hive_key_state(clear_file=False)
+                hive_calls.clear()
+                server.ai_check(img, thr)
+                assert hive_calls == ["sec-2"], hive_calls
+
+                # 4. Key 2 returns rate-limit wording in JSON body -> rotates to key 3.
+                mode[0] = "k2_body_msg"
+                hive_calls.clear()
+                server.ai_check(img, thr)
+                assert hive_calls == ["sec-2", "sec-3"], hive_calls
+
+                # 5. Key 3 hits 429 -> all 3 exhausted -> raises HiveRateLimitError / RuntimeError.
+                mode[0] = "all_429"
+                hive_calls.clear()
+                try:
+                    server.ai_check(img, thr)
+                except RuntimeError as e:
+                    assert "All 3 Hive API keys" in str(e), str(e)
+                else:
+                    raise AssertionError("all exhausted should raise")
+                assert hive_calls == ["sec-3"], hive_calls
+
+                # 6. Subsequent check fails fast before spending a Resemble or Hive request.
+                hive_calls.clear()
+                resemble_calls.clear()
+                try:
+                    server.ai_check(img, thr)
+                except server.HiveRateLimitError as e:
+                    assert "All 3 Hive API keys" in str(e) and "midnight UTC" in str(e), str(e)
+                else:
+                    raise AssertionError("pre-exhausted check should fail fast")
+                assert hive_calls == [] and resemble_calls == [], (hive_calls, resemble_calls)
+
+                # 7. Midnight UTC rollover restores key 1.
+                day[0] = "2026-12-20"
+                mode[0] = "k1_429"
+                hive_calls.clear()
+                server.ai_check(img, thr)
+                assert hive_calls == ["sec-1", "sec-2"], hive_calls
+
+                # 8. Non-rate-limit HTTP 403 does NOT rotate keys or mark key 1 exhausted.
+                day[0] = "2026-12-21"
+                mode[0] = "k1_403"
+                hive_calls.clear()
+                try:
+                    server.ai_check(img, thr)
+                except RuntimeError as e:
+                    assert "403" in str(e) and "model disabled" in str(e), str(e)
+                else:
+                    raise AssertionError("403 should raise")
+                assert hive_calls == ["sec-1"], hive_calls
+
+                # 9. Concurrent 429s on key 1 all retry on key 2 and never skip key 2.
+                day[0] = "2026-12-22"
+                barrier = threading.Barrier(4)
+                concurrent_tokens = []
+                tok_lock = threading.Lock()
+
+                def concurrent_post(url, blob, ctype, headers, timeout):
+                    token = headers["Authorization"].split()[-1]
+                    with tok_lock:
+                        concurrent_tokens.append(token)
+                    if token == "sec-1":
+                        barrier.wait(timeout=5)
+                        raise make_http_err(429, '{"message": "Too Many Requests"}')
+                    return ok_payload
+
+                with patch.object(server, "_post_json", side_effect=concurrent_post):
+                    out, errs = [], []
+
+                    def worker():
+                        try:
+                            out.append(server.ai_check(img, thr))
+                        except Exception as exc:
+                            errs.append(exc)
+
+                    ts = [threading.Thread(target=worker) for _ in range(4)]
+                    for t in ts:
+                        t.start()
+                    for t in ts:
+                        t.join()
+                assert not errs and len(out) == 4, (errs, out)
+                assert concurrent_tokens.count("sec-1") == 4, concurrent_tokens
+                assert concurrent_tokens.count("sec-2") == 4, concurrent_tokens
+                assert "sec-3" not in concurrent_tokens, concurrent_tokens
+    finally:
+        server.log = real_log
+        server.reset_hive_key_state()
 
 
 def check_loop_start():
@@ -369,5 +576,7 @@ if __name__ == "__main__":
     check_ai_check_line()
     check_pg_step()
     check_ai_status()
+    check_hive_keys_parsing()
+    check_hive_key_rotation()
     check_loop_start()
-    print("ok - AI detector loop: staging, detectors, pass/ratio, endpoints, repo status")
+    print("ok - AI detector loop: staging, detectors, pass/ratio, endpoints, repo status, hive key rotation")

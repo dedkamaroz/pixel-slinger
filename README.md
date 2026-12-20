@@ -443,8 +443,12 @@ all three thresholds reaches the save folder:
   loop**, one per score, 0-1, default 0.5. They are read at click time; a run in flight
   keeps its own.
 - **AI detector repo folder** names this machine's ai-gen_detection checkout (for
-  example `D:\Tools\ai-gen_detection`); its `.env` holds the `RESEMBLE_API_KEY` and
-  `THEHIVE_SEC_API_KEY` detector keys, and they never reach the browser. Left blank,
+  example `D:\Tools\ai-gen_detection`); its `.env` holds `RESEMBLE_API_KEY` and
+  `THEHIVE_SEC_API_KEY` (or numbered `THEHIVE_SEC_API_KEY_1`, `_2`, ... keys), and they
+  never reach the browser. When Hive returns a rate/daily-limit response (such as HTTP 429
+  / "too many requests"), the server marks that key exhausted for the UTC day in
+  `cache/thehive-keys.json` (shared with `ai-gen_detection`) and automatically rotates to
+  the next available key. Left blank,
   the whole feature hides: no loop checkbox, no thresholds. A folder that is typed in
   but wrong - it does not exist, has no `.env`, or the keys are missing - is reported in
   the console and **stops the task** before any provider request is spent.

@@ -172,8 +172,8 @@ assert.deepStrictEqual(PUBLISHERS.pubQwenImage.models.map(m => m[0]), ["qwenimg3
 assert.deepStrictEqual(PUBLISHERS.pubQwenVideo.models.map(m => m[0]), ["happywanprime", "wan30prime", "wan30"]);
 assert.strictEqual(PUBLISHERS.pubQwenVideo.models[0][0], "happywanprime", "HappyWan Prime opens by default");
 const group = id => GROUPS.find(g => g.items.some(([n]) => n === id)).label;
-assert.strictEqual(group("pubQwenImage"), "IMAGE EDITORS");
-assert.strictEqual(group("pubQwenVideo"), "VIDEO GENERATORS");
+assert.strictEqual(group("pubQwenImage"), "IMAGE");
+assert.strictEqual(group("pubQwenVideo"), "VIDEO");
 // Both pages open on the default, and both prompts get the library (a plain textarea).
 [img, vid, prime].forEach(s => assert.strictEqual(s.fields.find(f => f[0] === "prompt")[1], "textarea"));
 
